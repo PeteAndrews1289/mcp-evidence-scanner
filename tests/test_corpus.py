@@ -75,12 +75,13 @@ def test_smuggled_git_option(repo, case, tool, parameter, version, attack_works)
 
 
 @pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
-def test_path_traversal(tmp_path, version, attack_works):
+@pytest.mark.parametrize("case", ["02_file_path", "05_check_in_helper"])
+def test_path_traversal(tmp_path, case, version, attack_works):
     notes = tmp_path / "notes"
     notes.mkdir()
     (notes / "todo.txt").write_text("buy milk")
     (tmp_path / "private.txt").write_text("PRIVATE")
-    module = load("02_file_path", version)
+    module = load(case, version)
     module.NOTES_DIR = notes.resolve()
 
     assert call(module, "read_note", name="todo.txt") == (False, "buy milk")

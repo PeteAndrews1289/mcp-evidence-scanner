@@ -71,6 +71,16 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
   helper never mentions tool input. The first version of the scanner missed this, because it only looked
   inside the tool. Now it follows the input into the helper.
 
+### 05: A check that does not stop anything
+
+- **Bug:** `require_inside()` spots a path outside the folder, but only logs a warning. The tool then opens the
+  file anyway.
+- **Attack:** the same as 02, `../private.txt`.
+- **Fix:** `raise` an error. That leaves the helper *and* the tool, so the line that opens the file never runs.
+  The MCP SDK turns the error into an error reply, and the server keeps running.
+- **The part people miss:** the vulnerable version looks protected. There is a check, it is correct, and it even
+  records the attack. Detecting an attack is not the same as preventing it.
+
 ## 5. How the scanner works
 
 All of it is in `src/mcp_evidence/scanner.py`. The technique is called **taint tracking**.
@@ -84,7 +94,8 @@ All of it is in `src/mcp_evidence/scanner.py`. The technique is called **taint t
    which parameters, then walk that function with the same rules. `_follow()` and `_arguments()` do this. The
    technical name is *interprocedural* taint tracking, meaning "across functions".
 7. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
-   code only runs when the path is inside the folder. `_proves()` works this out.
+   code only runs when the path is inside the folder. `_proves()` works this out. If the check is in a helper,
+   it only counts when there is no way out of the helper that avoids it (`_proven_on_every_exit()`).
 
 If the scanner sees a check it does not understand, it still reports the finding, but with medium confidence
 and the line number of the check. It would rather say "look here" than guess.
@@ -96,9 +107,12 @@ and the line number of the check. It would rather say "look here" than guess.
 
 They pull against each other. Report everything and recall is perfect but precision is awful.
 
-Be upfront that 4 of 4 on both comes from servers written alongside the scanner. That shows it does what
+To tell them apart, ask what went wrong. Reported something that is not real? Precision. Stayed silent about
+something real? Recall.
+
+Be upfront that 5 of 5 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. We already know one way it gets
-things wrong: if the safety check is inside a helper, it reports a bug that is not there.
+things wrong: if a helper checks a path and *returns* it, the scanner reports a bug that is not there.
 
 ## 7. Check yourself
 
@@ -111,7 +125,8 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 5. In `if not inside and strict: raise`, why is the check not good enough?
 6. Why does the scanner list `01_shell_command/fixed.py` as a capability and not a vulnerability?
 7. How does the scanner catch pair 04's vulnerable server without flagging the fixed one?
-8. Someone says "100% precision, impressive". What is the honest reply?
+8. In pair 05, both helpers contain the same check. Why does only one of them protect the tool?
+9. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

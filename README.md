@@ -38,10 +38,10 @@ python -m venv .venv
 
 | | Result |
 |---|---|
-| Precision (how many findings were real) | 4 of 4 |
-| Recall (how many real bugs were found) | 4 of 4 |
+| Precision (how many findings were real) | 5 of 5 |
+| Recall (how many real bugs were found) | 5 of 5 |
 
-Eight small servers written alongside the scanner are a regression test, not proof of accuracy on real
+Ten small servers written alongside the scanner are a regression test, not proof of accuracy on real
 code. The next step is to score it on servers it has never seen.
 
 ## The corpus
@@ -57,11 +57,12 @@ MCP client: the attack must work on the first and fail on the second.
 | `02_file_path` | Input can escape the intended folder | Yes |
 | `03_url_fetch` | Input can point at internal services | Yes |
 | `04_shell_via_helper` | Same as 01, but inside a helper function | Yes |
+| `05_check_in_helper` | A helper notices a bad path but does not stop the tool | Yes |
 
 ## Known limits
 
-- **False alarms when the safety check is in a helper.** If a tool calls `require_inside(path)` or uses the
-  checked path a helper returns, the scanner does not see that the input is now safe.
+- **False alarms when a helper returns the checked value.** `path = checked_path(name)` is still reported, even
+  if the helper checks the path properly. A helper that raises, such as `require_inside(path)`, is understood.
 - Input is followed into top-level functions in the same file, but not into methods or other files.
 - Only tools declared with `@server.tool()` are checked, not ones built on the SDK's low-level `Server`.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.

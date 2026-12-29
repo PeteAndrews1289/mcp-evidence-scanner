@@ -6,5 +6,7 @@
   "03_url_fetch/vulnerable.py": [{"rule": "url-fetch", "tool": "fetch_page"}],
   "03_url_fetch/fixed.py": [],
   "04_shell_via_helper/vulnerable.py": [{"rule": "shell-command", "tool": "show_commit"}],
-  "04_shell_via_helper/fixed.py": []
+  "04_shell_via_helper/fixed.py": [],
+  "05_check_in_helper/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
+  "05_check_in_helper/fixed.py": []
 }

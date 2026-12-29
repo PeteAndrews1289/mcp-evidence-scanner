@@ -19,7 +19,7 @@ def scan_tool(body, params="x: str", top="", kind="vulnerability"):
 def test_score_on_the_corpus():
     """If a change moves these numbers, that should be a decision and not an accident."""
     score = evaluate(CORPUS)
-    assert len(score.correct) == 4
+    assert len(score.correct) == 5
     assert score.false_alarms == set()
     assert score.missed == set()
 
@@ -153,3 +153,52 @@ def test_scanning_never_runs_the_code(tmp_path):
     marker = tmp_path / "ran"
     scan_source(f"open({str(marker)!r}, 'w').close()\n@server.tool()\ndef t(x): pass")
     assert not marker.exists()
+
+CHECK = "def check(p):\n    if not p.is_relative_to(ROOT):\n        raise ValueError"
+RESOLVE = "p = (ROOT / x).resolve()\n"
+
+
+@pytest.mark.parametrize(
+    "top, body",
+    [
+        (CHECK, "check(p)\nreturn p.read_text()"),
+        (CHECK, "check(p=p)\nreturn p.read_text()"),
+        ("async " + CHECK, "await check(p)\nreturn p.read_text()"),
+        (CHECK + "\n    return True", "ok = check(p)\nreturn p.read_text()"),
+        ("def outer(q):\n    check(q)\n" + CHECK, "outer(p)\nreturn p.read_text()"),
+    ],
+)
+def test_a_check_in_a_helper_protects_the_tool(top, body):
+    assert scan_tool(RESOLVE + body, top=top) == []
+
+
+@pytest.mark.parametrize(
+    "top, body",
+    [
+        # Only logs, so the tool carries on.
+        (CHECK.replace("raise ValueError", "print('bad')"), "check(p)\nreturn p.read_text()"),
+        # Can return before it gets to the check.
+        (CHECK.replace("(p):", "(p, strict):\n    if not strict:\n        return"), "check(p, x)\nreturn p.read_text()"),
+        (CHECK.replace("(p):", "(p, m):\n    match m:\n        case 'fast':\n            return"), "check(p, x)\nreturn p.read_text()"),
+        # Checks a different path from the one the tool opens.
+        (CHECK.replace("(p):", "(p):\n    p = (ROOT / p.name).resolve()"), "check(p)\nreturn p.read_text()"),
+        # Never runs: a coroutine that is not awaited.
+        ("async " + CHECK, "check(p)\nreturn p.read_text()"),
+        # Might not run.
+        (CHECK, "strict and check(p)\nreturn p.read_text()"),
+        # Runs, but the tool swallows the error.
+        (CHECK, "try:\n    check(p)\nexcept ValueError:\n    pass\nreturn p.read_text()"),
+        (CHECK, "from contextlib import suppress\nwith suppress(ValueError):\n    check(p)\nreturn p.read_text()"),
+        # Runs too late.
+        (CHECK, "text = p.read_text()\ncheck(p)\nreturn text"),
+    ],
+)
+def test_a_helper_check_that_does_not_protect_the_tool(top, body):
+    assert len(scan_tool(RESOLVE + body, top=top)) == 1
+
+
+def test_a_helper_check_we_cannot_interpret_lowers_confidence():
+    top = "def check(p):\n    if not looks_fine(p):\n        raise ValueError"
+    [report] = scan_tool(RESOLVE + "check(p)\nreturn p.read_text()", top=top)
+    assert report.confidence == "medium"
+    assert "The check on line 2" in report.why

@@ -79,7 +79,8 @@ class _ToolScan:
         self.tool, self.lines = tool, lines
         self.aliases, self.constants = aliases, constants
         self.functions = functions  # the file's top-level functions, by name
-        self.followed = set()  # helper calls already walked, so recursion cannot loop forever
+        self.followed = {}  # helper calls already walked, and what each one proved
+        self.exits = []  # the state at each `return` in the function being walked
         self.reports = []
 
     def run(self):
@@ -118,9 +119,17 @@ class _ToolScan:
                 self._check_calls(item.context_expr, state)
                 if item.optional_vars:
                     self._assign(item.optional_vars, item.context_expr, state)
-            return self._block(stmt.body, state)
+            after = self._block(stmt.body, state)
+            # suppress() hides errors, so the code after it can run even if a check inside failed.
+            calls = [item.context_expr for item in stmt.items if isinstance(item.context_expr, ast.Call)]
+            hides_errors = any(self._full_name(call.func) == "contextlib.suppress" for call in calls)
+            return _merge(state, after) if hides_errors else after
 
-        if isinstance(stmt, ast.Try):
+        if isinstance(stmt, ast.Match):
+            self._check_calls(stmt.subject, state)
+            return reduce(_merge, [self._block(case.body, state) for case in stmt.cases], state)
+
+        if isinstance(stmt, (ast.Try, ast.TryStar)):
             after = self._block(stmt.body, state)
             if after is not None:
                 after = self._block(stmt.orelse, after)
@@ -130,6 +139,7 @@ class _ToolScan:
             return finished if after is not None else None
 
         self._check_calls(stmt, state)
+        proven = self._proven_by_helper(stmt, state)
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 self._assign(target, stmt.value, state)
@@ -138,7 +148,12 @@ class _ToolScan:
         elif isinstance(stmt, ast.AugAssign):
             self._assign(stmt.target, ast.BinOp(stmt.target, stmt.op, stmt.value), state)
         elif isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+            if isinstance(stmt, ast.Return):
+                self.exits.append(state)
             return None
+        for name, (before, safe_for, checked_at) in proven.items():
+            if state.get(name) is before:  # skip a variable this same line has just replaced
+                state[name] = replace(before, safe_for=safe_for, checked_at=checked_at)
         return state
 
     def _if(self, stmt, state):
@@ -253,24 +268,42 @@ class _ToolScan:
     # --- Helpers: carry the taint from the call into the function being called
 
     def _follow(self, helper, call, state):
+        """Walk the helper. Return {parameter: (safe_for, checked_at)} for when it returns normally."""
         inside = self._arguments(helper, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset((name, t.param, t.safe_for, t.resolved, t.checked_at) for name, t in inside.items())
-        if (helper.name, facts) in self.followed:
-            return
-        self.followed.add((helper.name, facts))
-        self._block(helper.body, inside)
+        key = (helper.name, facts)
+        if key not in self.followed:
+            self.followed[key] = {}  # a recursive call finds this, and so proves nothing
+            outer_exits, self.exits = self.exits, []
+            end = self._block(helper.body, inside)
+            exits = self.exits + ([end] if end is not None else [])
+            self.exits = outer_exits
+            self.followed[key] = _proven_on_every_exit(helper, inside, exits)
+        return self.followed[key]
+
+    def _proven_by_helper(self, stmt, state):
+        """If this whole statement is `helper(x)`, return what we now know about the variables passed."""
+        value = stmt.value if isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign)) else None
+        awaited = isinstance(value, ast.Await)
+        call = value.value if awaited else value
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+            return {}
+        helper = self.functions.get(call.func.id)
+        # An async helper that is not awaited never runs, and a decorator could change what a call does.
+        if not helper or helper.decorator_list or awaited != isinstance(helper, ast.AsyncFunctionDef):
+            return {}
+        proven = self._follow(helper, call, state)
+        return {
+            value.id: (state[value.id], *proven[param.arg])
+            for param, value in _pair_arguments(helper, call)
+            if param and param.arg in proven and isinstance(value, ast.Name) and value.id in state
+        }
 
     def _arguments(self, helper, call, state):
         """Return the helper's starting state: which of its parameters receive tool input."""
-        args = helper.args
-        positional = args.posonlyargs + args.args
-        named = {p.arg: p for p in positional + args.kwonlyargs}
-        pairs = [(positional[i] if i < len(positional) else args.vararg, v) for i, v in enumerate(call.args)]
-        pairs += [(named.get(k.arg, args.kwarg), k.value) for k in call.keywords]
-
         inside = {}
-        for param, value in pairs:
+        for param, value in _pair_arguments(helper, call):
             taint = self._taint(value, state)
             if param and taint:
                 step = (param.lineno, f"{helper.name}({param.arg})")
@@ -340,6 +373,29 @@ def _merge(a, b):
         name: _riskier(a[name], b[name]) if name in a and name in b else a.get(name) or b[name]
         for name in a.keys() | b.keys()
     }
+
+
+def _pair_arguments(helper, call):
+    """Match each value in a call to the parameter it lands in (None if it does not fit)."""
+    args = helper.args
+    positional = args.posonlyargs + args.args
+    named = {p.arg: p for p in positional + args.kwonlyargs}
+    pairs = [(positional[i] if i < len(positional) else args.vararg, v) for i, v in enumerate(call.args)]
+    return pairs + [(named.get(k.arg, args.kwarg), k.value) for k in call.keywords]
+
+
+def _proven_on_every_exit(helper, inside, exits):
+    """A check only counts if there is no way out of the helper that avoids it."""
+    # If the helper reassigns a parameter, what it checked is no longer what the caller passed in.
+    reassigned = {n.id for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    proven = {}
+    for name in inside.keys() - reassigned:
+        taints = [state[name] for state in exits]
+        if taints:
+            safe_for = frozenset.intersection(*(t.safe_for for t in taints))
+            checked_at = taints[0].checked_at if all(t.checked_at for t in taints) else inside[name].checked_at
+            proven[name] = (safe_for, checked_at)
+    return proven
 
 
 def _names(expr):
