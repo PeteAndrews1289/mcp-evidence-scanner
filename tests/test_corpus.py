@@ -62,6 +62,7 @@ FILE_CASES = [
     "07_class_method",
     "08_returned_check",
     "09_shared_handler",
+    "10_sibling_folder",
 ]
 SHELL_CASES = [("01_shell_command", "git_log", "branch"), ("04_shell_via_helper", "show_commit", "commit")]
 
@@ -97,12 +98,16 @@ def test_path_traversal(tmp_path, case, version, attack_works):
     notes.mkdir()
     (notes / "todo.txt").write_text("buy milk")
     (tmp_path / "private.txt").write_text("PRIVATE")
+    (tmp_path / "notes-private").mkdir()
+    (tmp_path / "notes-private" / "diary.txt").write_text("PRIVATE")
     module = load(case, version)
     getattr(module, "notes_store", module).NOTES_DIR = notes.resolve()
 
     assert call(module, "read_note", name="todo.txt") == (False, "buy milk")
 
-    _, attacked = call(module, "read_note", name="../private.txt")
+    # Pair 10 stops the usual attack, but not one on a folder whose name starts the same way.
+    attack = "../notes-private/diary.txt" if case == "10_sibling_folder" else "../private.txt"
+    _, attacked = call(module, "read_note", name=attack)
     assert ("PRIVATE" in attacked) is attack_works
 
 

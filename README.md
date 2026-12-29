@@ -39,15 +39,17 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 9 of 9 | 20 of 56, with 2 more under review |
-| Recall (how many real bugs were found) | 9 of 9 | 4 of 5 |
+| Precision (how many findings were real) | 10 of 10 | 8 of 65, with 26 more under review |
+| Recall (how many real bugs were found) | 10 of 10 | 4 of 5, one of them only partly |
 
-14 of the 20 real findings are access the tool is *meant* to have, such as a file manager opening any file.
-Only 6 are mistakes. The real servers were also used to decide what to improve, so they flatter the scanner.
+The real servers were ones the scanner had never seen, and it was frozen before we looked. One of the 8 real findings
+is access the tool is *meant* to have. The scanner has improved since, but those servers helped to improve it, so
+the score stays as it was. See [the fresh test](docs/FRESH_TEST.md) for the details, and
+[the first real-world test](docs/REAL_WORLD_TEST.md) for how it got there.
 
-**Do not rely on this scanner yet.** It works on the small servers written alongside it, but on real ones most of
-what it reports is a false alarm, and it has not been tried on servers we did not tune it on. It lists what it could not follow, so read
-that part of the output before trusting a result of zero. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
+**Do not rely on this scanner yet.** On real servers most of what it reports is a false alarm, including most of what
+it calls high confidence. It lists what it could not follow, so read that part of the output before trusting a
+result of zero.
 
 ## The corpus
 
@@ -67,25 +69,30 @@ MCP client: the attack must work on the first and fail on the second.
 | `07_class_method` | Same as 02, but the file is opened by a method of an object | Yes |
 | `08_returned_check` | A helper returns a checked path, but one way out skips the check | Yes |
 | `09_shared_handler` | Same as 02, but one handler runs every tool by looking it up in a table | Yes |
+| `10_sibling_folder` | The check also accepts a folder whose name starts the same way | Yes |
 
 ## Known limits
 
 - **False alarms when a helper has an unchecked way out.** `path = checked_path(name)` is trusted only if every path
   the helper can return was checked. If one exit skips the check, it is reported with medium confidence, even when
-  that exit can never happen in practice. This causes most of the false alarms on real servers.
+  that exit can never happen in practice.
+- **False alarms when input only picks something.** If input is looked up in a list of real files, the path comes from
+  the list and not from the input. The scanner cannot tell the difference yet.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
 - Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, and the SDK's low-level `Server`.
   If it cannot tell which function is being registered, it lists a blind spot. Resources and prompts can take input
   too, but are not checked or listed.
-- It does not understand helpers that answer yes or no, such as `if not is_valid(paper_id): return`. These findings
-  get medium confidence.
+- It understands helpers that answer yes or no only when the answer comes from a check it knows. Others, such as
+  matching an ID against a pattern, get medium confidence.
 - The list of blind spots is not complete either. Calls assumed to be harmless are left out, and some code, such
   as functions defined inside other functions, is not tracked closely.
 - It cannot tell a tool that is *meant* to open any file from one that does so by mistake.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
-- It understands two safety checks: `resolve()` followed by `is_relative_to()` or `relative_to()`, and a host allowlist on the
-  same parsed URL that is fetched. Other checks that can stop the tool lower the confidence to medium.
+- It understands two kinds of safety check. One is a folder check after `resolve()` or `os.path.realpath()`, written with
+  `is_relative_to()`, `relative_to()`, `startswith(folder + os.sep)`, `os.path.commonpath()` or `.parents`. The other
+  is a host allowlist on the same parsed URL that is fetched. Other checks that can stop the tool lower the
+  confidence to medium.
 - It does not check whether an allowed host can redirect somewhere else.
 
 New to the project? Start with [docs/GUIDE.md](docs/GUIDE.md).

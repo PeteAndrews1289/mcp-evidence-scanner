@@ -13,11 +13,14 @@ import re
 from dataclasses import dataclass, field, replace
 from functools import reduce
 
+from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
 from .classes import MIXED, Classes
 from .project import Project, full_name, leading_text
 from .tools import BlindSpot, ToolFinder
 
 SHELL, FILE, URL = "shell-command", "file-path", "url-fetch"
+# A weaker fact than FILE: this exact text is a safe path, but joining it to another folder may not be.
+AS_IS = "file-path, used exactly as it is"
 
 WHY = {
     SHELL: "A shell reads this text, so input containing & or ; can start extra commands.",
@@ -49,6 +52,8 @@ HARMLESS_MODULES = (
 HARMLESS_FUNCTIONS = set(dir(builtins)) - {"eval", "exec", "compile", "__import__"}
 # Methods of text and containers. "get" stays out: it could be client.get(url).
 HARMLESS_METHODS = {name for kind in (str, bytes, list, dict, set) for name in dir(kind)} - {"get"}
+# These find a file by name in folders from the server's settings, and refuse names that lead anywhere else.
+SAFE_FILE_LOOKUPS = {"django.template.loader.get_template"}
 MAX_CALL_DEPTH = 40  # how many helpers deep we follow before admitting a blind spot
 LOGGING_METHODS = {"debug", "info", "warning", "error", "exception", "critical"}
 
@@ -60,7 +65,8 @@ class Taint:
     param: str
     steps: tuple[tuple[str, str], ...]  # (where, variable) for each hop so far
     safe_for: frozenset[str] = frozenset()  # rules a check has already ruled out
-    resolved: bool = False  # Path.resolve() was called, so ".." is gone
+    resolved: bool = False  # Path.resolve() or os.path.realpath() was called, so ".." is gone
+    same_as: str | None = None  # another variable that leads to the same file, as in `real = path.resolve()`
     checked_at: str | None = None  # where we saw a check but could not interpret it
 
 
@@ -149,6 +155,7 @@ class _ToolScan:
         self.followed = {}  # helper calls already walked, and what each one proved
         self.exits = []  # the state at each `return` in the function being walked
         self.returned = []  # (the value, its taint) at each of those returns
+        self.answers = []  # what a true answer and a false answer would prove at each of those returns
         self.reports = []
         self.unknown_calls = set()
 
@@ -233,10 +240,13 @@ class _ToolScan:
             if isinstance(stmt, ast.Return):
                 self.exits.append(state)
                 self.returned.append((stmt.value, self._taint(stmt.value, state) if stmt.value else None))
+                self.answers.append({answer: self._known_if(stmt.value, answer, state) for answer in (True, False)})
             return None
         for name, (before, safe_for, checked_at) in proven.items():
             if state.get(name) is before:  # skip a variable this same line has just replaced
-                state[name] = replace(before, safe_for=safe_for, checked_at=checked_at)
+                state[name] = replace(before, checked_at=checked_at)
+                for rule in safe_for:
+                    _mark_safe(state, name, rule)
         return state
 
     def _if(self, stmt, state):
@@ -279,39 +289,102 @@ class _ToolScan:
     def _learn(self, test, outcome, state):
         state = dict(state)
         for name, rule in self._proves(test, outcome, state):
-            state[name] = replace(state[name], safe_for=state[name].safe_for | {rule})
+            _mark_safe(state, name, rule)
         return state
 
     def _proves(self, test, outcome, state):
-        """Return (variable, rule) pairs that are safe once `test` has turned out to be `outcome`."""
-        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            return self._proves(test.operand, not outcome, state)
+        """Return the (variable, rule) pairs that are safe once `test` has turned out to be `outcome`."""
+        test, outcome = without_not(test, outcome)
 
         if isinstance(test, ast.BoolOp):
             # "a or b" was False: both were False. "a and b" was True: both were True.
-            # Any other result does not say which part decided it, so it proves nothing.
             if outcome == isinstance(test.op, ast.And):
-                return [fact for value in test.values for fact in self._proves(value, outcome, state)]
-            return []
+                return set().union(*(self._proves(value, outcome, state) for value in test.values))
+            return self._proves_either_way(test.values, outcome, state)
 
-        # Comparing input with something the caller also chose proves nothing.
-        compared = test.args if isinstance(test, ast.Call) else getattr(test, "comparators", [])
-        if any(self._taint(value, state) for value in compared):
-            return []
+        call, awaited = (test.value, True) if isinstance(test, ast.Await) else (test, False)
+        if isinstance(call, ast.Call):
+            sink, target = self._destination(call, state)
+            if not sink and _is_simple_call(target, awaited):
+                return self._proven_by_answer(target, call, outcome, state)
+            if outcome and self._full_name(call.func) == "any" and len(call.args) == 1:
+                return self._proven_by_any(call.args[0], state)
 
-        # path.is_relative_to(folder), which only means something after resolve()
-        if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) and outcome:
-            name = getattr(test.func.value, "id", None)
-            if test.func.attr == "is_relative_to" and name in state and state[name].resolved:
-                return [(name, FILE)]
+        inside = self._folder_check(test, outcome, state)
+        if inside:
+            return inside[1]
 
-        # target.host in ALLOWED_HOSTS
+        # target.host in ALLOWED_HOSTS, unless the caller also chose the list
         if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Attribute):
             name = getattr(test.left.value, "id", None)
             if test.left.attr in {"host", "hostname"} and name in state:
                 if isinstance(test.ops[0], ast.In if outcome else ast.NotIn):
-                    return [(name, URL)]
-        return []
+                    if not self._taint(test.comparators[0], state):
+                        return {(name, URL)}
+        return set()
+
+    def _proves_either_way(self, tests, outcome, state):
+        """We know one of these was `outcome` but not which, so keep only what all of them would prove."""
+        checks = [self._folder_check(*without_not(test, outcome), state) for test in tests]
+        proven = []
+        for test in tests:
+            # In `path == folder or path.startswith(folder + os.sep)`, the first part is safe too.
+            sides = equal_sides(*without_not(test, outcome))
+            if sides and any(self._is_the_folder(sides, check, state) for check in checks if check):
+                continue
+            proven.append(self._proves(test, outcome, state))
+        return set.intersection(*proven) if proven else set()
+
+    def _is_the_folder(self, sides, check, state):
+        folder, facts = check
+        names = {name for name, _ in facts}
+        return any(
+            self._stands_for(path, state)[0] in names and same_path(other, folder, self._full_name)
+            for path, other in (sides, sides[::-1])
+        )
+
+    def _folder_check(self, test, outcome, state):
+        """If this proves that a path is inside a folder, return (the folder, what it proves)."""
+        found = folder_question(test, outcome, self._full_name)
+        if not found:
+            return None
+        path, folder = found
+        name, resolved = self._stands_for(path, state)
+        # It only means something after resolve(), and a folder that the caller chose proves nothing.
+        if not name or not resolved or self._taint(folder, state):
+            return None
+        return folder, _path_facts(name, state)
+
+    def _proven_by_any(self, generator, state):
+        """any(path.is_relative_to(folder) for folder in FOLDERS)"""
+        if not isinstance(generator, ast.GeneratorExp):
+            return set()
+        for part in generator.generators:
+            if self._taint(part.iter, state) or state.keys() & set(_names(part.target)):
+                return set()
+        return self._proves(generator.elt, True, state)
+
+    def _proven_by_answer(self, target, call, outcome, state):
+        """`if is_inside(path)`: what does this answer from the helper prove about what we passed in?"""
+        _, (_, _, answers) = self._follow(target, call, state)
+        proven = set()
+        for param, value in _pair_arguments(target, call):
+            name, _ = self._stands_for(value, state)
+            for rule in answers.get(outcome, {}).get(param.arg if param else None, ()):
+                if name and rule in {FILE, AS_IS}:
+                    proven |= _path_facts(name, state)
+                elif isinstance(value, ast.Name) and name:
+                    proven.add((name, rule))
+        return proven
+
+    def _known_if(self, value, answer, state):
+        """What is safe if the helper returns this value and it counts as `answer`. None if it never can."""
+        if value is None or isinstance(value, ast.Constant):
+            if bool(value and value.value) != answer:
+                return None
+        else:
+            state = self._learn(value, answer, state)
+        return {name: taint.safe_for for name, taint in state.items()}
 
     # --- Taint: does this expression contain tool input?
 
@@ -323,12 +396,36 @@ class _ToolScan:
         if FIXED_HOST.match(leading_text(expr, self.module.constants)[0]):
             taint = replace(taint, safe_for=taint.safe_for | {URL})
         call = expr.value if isinstance(expr, ast.Await) else expr
+        if isinstance(call, ast.Call) and self._full_name(call.func) in SAFE_FILE_LOOKUPS:
+            return replace(taint, safe_for=taint.safe_for | {FILE}, resolved=False)
         if isinstance(call, ast.Call) and self._destination(call, state)[1]:
             return taint  # one of the project's own functions, so _parts() has worked out what it returns
         if not isinstance(expr, ast.Name):
-            is_resolve = isinstance(expr, ast.Call) and getattr(expr.func, "attr", "") == "resolve"
-            taint = replace(taint, resolved=is_resolve)
+            same_as, resolved = self._stands_for(expr, state)
+            taint = replace(taint, resolved=resolved)
+            if not same_as:
+                taint = _no_longer_as_is(taint)
         return taint
+
+    def _stands_for(self, expr, state):
+        """Return (the variable that leads to the same file as this expression, whether ".." is gone)."""
+        if isinstance(expr, ast.Name):
+            return (expr.id, state[expr.id].resolved) if expr.id in state else (None, False)
+        if not isinstance(expr, ast.Call) or self.classes.target(self.module, expr.func, self.types):
+            return None, False
+        name, method = self._full_name(expr.func), getattr(expr.func, "attr", None)
+        if name in SAME_PATH and len(expr.args) == 1 and not expr.keywords:
+            return self._stands_for(expr.args[0], state)
+        if name == "os.path.realpath" and expr.args:
+            return self._stands_for(expr.args[0], state)[0], True
+        if method == "resolve":
+            return self._stands_for(expr.func.value, state)[0], True
+        if method == "expanduser":
+            # This changes a path that starts with "~", which a resolved path never does.
+            inner = expr.args[0] if name == "os.path.expanduser" and expr.args else expr.func.value
+            variable, resolved = self._stands_for(inner, state)
+            return (variable, True) if resolved else (None, False)
+        return None, False
 
     def _parts(self, node, state, awaited=False):
         """The taint of each piece of tool input inside this expression."""
@@ -349,11 +446,19 @@ class _ToolScan:
 
     def _assign(self, target, value, state, same_object=True):
         taint = self._taint(value, state)
-        new_type = self._type(value) if same_object and isinstance(target, ast.Name) else None
+        whole = same_object and isinstance(target, ast.Name)
+        new_type = self._type(value) if whole else None
+        same_as = self._stands_for(value, state)[0] if whole else None
+        if taint and not whole:
+            taint = _no_longer_as_is(taint)  # one piece of a safe path is not a safe path
         for node in ast.walk(target):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                for name, other in state.items():
+                    if other.same_as == node.id:  # it matched the old value, not the new one
+                        state[name] = replace(other, same_as=None)
                 if taint:
-                    state[node.id] = replace(taint, steps=taint.steps + ((self._where(node.lineno), node.id),))
+                    steps = taint.steps + ((self._where(node.lineno), node.id),)
+                    state[node.id] = replace(taint, steps=steps, same_as=same_as if same_as != node.id else None)
                 else:
                     state.pop(node.id, None)
                 known = self.types.get(node.id)
@@ -415,30 +520,34 @@ class _ToolScan:
     def _follow(self, target, call, state):
         """Walk the helper. Return (the taint that went in, what the helper proved about it).
 
-        The proof has two parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
-        and (safe_for, resolved, checked_at) for the value it returns, or None if we cannot tell.
+        The proof has three parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
+        (safe_for, resolved, checked_at) for the value it returns, or None if we cannot tell,
+        and {answer: {parameter: safe_for}} for a helper whose answer is used as a yes or no.
         """
         module, helper = target.module, target.function
         if _is_placeholder(helper) or self.depth >= MAX_CALL_DEPTH:
             self._note_unknown_call(call, state)
-            return {}, ({}, None)
+            return {}, ({}, None, {})
         inside, types = self._arguments(target, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset((name, t.param, t.safe_for, t.resolved, t.checked_at) for name, t in inside.items())
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
         key = (self.name, module.name, helper.lineno, facts, classes)
         if key not in self.followed:
-            self.followed[key] = {}, None  # a recursive call finds this, and so proves nothing
-            caller = self.module, self.aliases, self.types, self.exits, self.returned
+            self.followed[key] = {}, None, {}  # a recursive call finds this, and so proves nothing
+            caller = self.module, self.aliases, self.types, self.exits, self.returned, self.answers
             self.module, self.aliases, self.types = module, dict(module.aliases), types
-            self.exits, self.returned = [], []
+            self.exits, self.returned, self.answers = [], [], []
             self.depth += 1
             end = self._block(helper.body, inside)
             exits = self.exits + ([end] if end is not None else [])
             returned = _proven_about_result(helper, self.returned)
-            self.module, self.aliases, self.types, self.exits, self.returned = caller
+            if end is not None:  # falling off the end returns None, which counts as "no"
+                self.answers.append({answer: self._known_if(None, answer, end) for answer in (True, False)})
+            answers = _proven_by_each_answer(helper, inside, self.answers)
+            self.module, self.aliases, self.types, self.exits, self.returned, self.answers = caller
             self.depth -= 1
-            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned
+            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers
         return inside, self.followed[key]
 
     def _returned_by_helper(self, call, state, awaited):
@@ -446,7 +555,7 @@ class _ToolScan:
         sink, target = self._destination(call, state)
         if sink or not _is_simple_call(target, awaited):
             return None
-        inside, (_, returned) = self._follow(target, call, state)
+        inside, (_, returned, _) = self._follow(target, call, state)
         if not inside or not returned:
             return None
         safe_for, resolved, checked_at = returned
@@ -461,7 +570,7 @@ class _ToolScan:
         sink, target = self._destination(call, state) if isinstance(call, ast.Call) else (None, None)
         if sink or not _is_simple_call(target, awaited):
             return {}
-        _, (proven, _) = self._follow(target, call, state)
+        _, (proven, _, _) = self._follow(target, call, state)
         return {
             value.id: (state[value.id], *proven[param.arg])
             for param, value in _pair_arguments(target, call)
@@ -473,12 +582,12 @@ class _ToolScan:
         call = stmt.value if isinstance(stmt, (ast.Expr, ast.Assign)) else None
         if not (isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "relative_to"):
             return {}
-        name = getattr(call.func.value, "id", None)
-        taint = state.get(name)
+        name, resolved = self._stands_for(call.func.value, state)
         # With walk_up=True it does not raise. A folder that the caller chose proves nothing.
-        if not taint or not taint.resolved or call.keywords or any(self._taint(a, state) for a in call.args):
+        if not name or not resolved or call.keywords or any(self._taint(a, state) for a in call.args):
             return {}
-        return {name: (taint, taint.safe_for | {FILE}, taint.checked_at)}
+        proven = {rule for _, rule in _path_facts(name, state)}
+        return {name: (state[name], state[name].safe_for | proven, state[name].checked_at)}
 
     def _arguments(self, target, call, state):
         """Return the helper's starting point: which parameters hold tool input, and their classes."""
@@ -491,7 +600,7 @@ class _ToolScan:
             taint = self._taint(value, state)
             if param and taint:
                 step = (self._where(param.lineno, module), f"{label}({param.arg})")
-                taint = replace(taint, steps=taint.steps + (step,))
+                taint = replace(taint, steps=taint.steps + (step,), same_as=None)  # names differ in the helper
                 inside[param.arg] = _riskier(inside[param.arg], taint) if param.arg in inside else taint
         return inside, types
 
@@ -517,7 +626,7 @@ class _ToolScan:
     def _report(self, call, rule, value, can_attack, state):
         taint = self._taint(value, state) if value is not None and can_attack else None
         place = (self.module.path, call.lineno, self.module.lines[call.lineno - 1].strip())
-        if taint is None or rule in taint.safe_for:
+        if taint is None or rule in taint.safe_for or (rule == FILE and AS_IS in taint.safe_for):
             self.reports.append(
                 Report("capability", rule, self.name, *place, f"This tool {CAPABILITY[rule]}.")
             )
@@ -535,10 +644,34 @@ class _ToolScan:
         return full_name(node, self.aliases)
 
 
+def _path_facts(name, state):
+    """What we know about a variable once the place it leads to is known to be inside the folder."""
+    return {(name, AS_IS), (name, FILE)} if state[name].resolved else {(name, AS_IS)}
+
+
+def _mark_safe(state, name, rule):
+    """Record that a variable is safe, and with it any variable that leads to the same file."""
+    state[name] = replace(state[name], safe_for=state[name].safe_for | {rule})
+    other = state[name].same_as
+    if rule in {FILE, AS_IS} and other in state:
+        for fact in _path_facts(other, state):
+            if fact[1] not in state[other].safe_for:
+                _mark_safe(state, *fact)
+
+
+def _no_longer_as_is(taint):
+    return replace(taint, safe_for=taint.safe_for - {AS_IS})
+
+
 def _riskier(a, b):
     """Combine two taints, keeping only the safety facts that hold for both."""
     base = a if len(a.safe_for) <= len(b.safe_for) else b
-    return replace(base, safe_for=a.safe_for & b.safe_for, resolved=a.resolved and b.resolved)
+    return replace(
+        base,
+        safe_for=a.safe_for & b.safe_for,
+        resolved=a.resolved and b.resolved,
+        same_as=a.same_as if a.same_as == b.same_as else None,
+    )
 
 
 def _merge(a, b):
@@ -546,7 +679,8 @@ def _merge(a, b):
     if a is None or b is None:
         return b if a is None else a
     return {
-        name: _riskier(a[name], b[name]) if name in a and name in b else a.get(name) or b[name]
+        # If only one branch set it, we cannot say what it matches after the branches meet.
+        name: _riskier(a[name], b[name]) if name in a and name in b else replace(a.get(name) or b[name], same_as=None)
         for name in a.keys() | b.keys()
     }
 
@@ -600,7 +734,7 @@ def _is_simple_call(target, awaited):
 
 def _proven_about_result(helper, returned):
     """What is true of the returned value, whichever `return` was used. None if we cannot tell."""
-    if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(helper)):
+    if _is_generator(helper):
         return None
     own_names = {n.id for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     own_names |= {n.arg for n in ast.walk(helper) if isinstance(n, ast.arg)}
@@ -616,12 +750,34 @@ def _proven_about_result(helper, returned):
     return taint.safe_for, taint.resolved, next((t.checked_at for t in taints if t.checked_at), None)
 
 
+def _is_generator(helper):
+    return any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(helper))
+
+
+def _untouched(helper, inside):
+    """If the helper reassigns a parameter, what it checked is no longer what the caller passed in."""
+    return inside.keys() - {n.id for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _proven_by_each_answer(helper, inside, returns):
+    """What a yes or a no proves about each parameter, whichever `return` gave that answer."""
+    if _is_generator(helper):
+        return {}
+    proven = {}
+    for answer in (True, False):
+        possible = [known[answer] for known in returns if known[answer] is not None]
+        if possible:
+            proven[answer] = {
+                name: frozenset.intersection(*(known.get(name, frozenset()) for known in possible))
+                for name in _untouched(helper, inside)
+            }
+    return proven
+
+
 def _proven_on_every_exit(helper, inside, exits):
     """A check only counts if there is no way out of the helper that avoids it."""
-    # If the helper reassigns a parameter, what it checked is no longer what the caller passed in.
-    reassigned = {n.id for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     proven = {}
-    for name in inside.keys() - reassigned:
+    for name in _untouched(helper, inside):
         taints = [state[name] for state in exits]
         if taints:
             safe_for = frozenset.intersection(*(t.safe_for for t in taints))

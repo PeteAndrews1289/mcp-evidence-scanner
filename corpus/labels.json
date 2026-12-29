@@ -16,5 +16,7 @@
   "08_returned_check/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
   "08_returned_check/fixed.py": [],
   "09_shared_handler/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
-  "09_shared_handler/fixed.py": []
+  "09_shared_handler/fixed.py": [],
+  "10_sibling_folder/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
+  "10_sibling_folder/fixed.py": []
 }

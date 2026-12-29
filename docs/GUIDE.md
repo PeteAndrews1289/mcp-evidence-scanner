@@ -115,10 +115,20 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **The part people miss:** a scanner that only looks for `@server.tool()` finds no tools here, so it has nothing to
   check. Without blind spots, that would have looked like a clean result.
 
+### 10: The folder next door
+
+- **Bug:** the path is resolved and checked, but with `real.startswith("/notes")`. The path `/notes-private/diary.txt`
+  starts with `/notes` too.
+- **Attack:** `../notes-private/diary.txt`. The usual `../private.txt` is blocked, so a quick test would pass.
+- **Fix:** compare with the folder *plus a separator*: `/notes/`. Allow the folder itself as well.
+- **The part people miss:** `startswith` compares letters, not folders. The code has the right steps in the right
+  order, and one missing character undoes it.
+
 ## 5. How the scanner works
 
 `src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/tools.py` finds the tools,
-`src/mcp_evidence/classes.py` works out what each object is, and `src/mcp_evidence/scanner.py` does the analysis. The technique is called **taint tracking**.
+`src/mcp_evidence/classes.py` works out what each object is, `src/mcp_evidence/checks.py` recognizes folder checks, and
+`src/mcp_evidence/scanner.py` does the analysis. The technique is called **taint tracking**.
 
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
 2. **Find the tools.** Look for functions decorated with `@something.tool()`, and for the other ways to register one.
@@ -136,6 +146,13 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
    code only runs when the path is inside the folder. `_proves()` works this out. If the check is in a helper,
    it only counts when there is no way out of the helper that avoids it (`_proven_on_every_exit()`). For `path = checked_path(name)`, every value the helper can return must be either checked
    or fixed (`_proven_about_result()`). The folder it is compared with must not come from the caller either.
+   Three more rules cover how real projects write their fixes:
+   - **A copy can vouch for the original.** After `real = path.resolve()`, a check on `real` also covers `path`, as long
+     as `path` has not changed since. `_mark_safe()` passes the proof along.
+   - **A yes can be proof.** For `if not is_inside(path): raise`, look at every way the helper can answer yes. Only what
+     *all* of them prove counts (`_proven_by_each_answer()`).
+   - **With "or", trust only what both sides prove.** You know one side was true, but not which
+     (`_proves_either_way()`).
 9. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
 
@@ -155,12 +172,17 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 9 of 9 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 10 of 10 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
-[REAL_WORLD_TEST.md](REAL_WORLD_TEST.md): it first found 0 of 5 known bugs, and now finds 4 of 5.
+[REAL_WORLD_TEST.md](REAL_WORLD_TEST.md), where it went from 0 of 5 known bugs to 4 of 5.
 
 Once you have used a set of servers to decide what to fix, a better score on *those* servers proves less. It is like
-being tested on questions you have already seen. An honest new score needs new servers.
+being tested on questions you have already seen. An honest new score needs new servers, which is what
+[FRESH_TEST.md](FRESH_TEST.md) is: list, predictions and scanner all fixed before looking. It found 4 of 5 known bugs, one
+only partly, but most of its findings were false alarms.
+
+**Always test the fixed version too.** In the fresh test the scanner flagged the bugs, and then flagged them again after they
+were fixed. So it was right for the wrong reason: it saw input reach a file, not that a check was missing.
 
 ## 7. Check yourself
 
@@ -179,7 +201,10 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 11. A file manager tool can open any file on the computer. Bug, false alarm, or something else?
 12. In pair 08 the check is written correctly. Why is the server still vulnerable?
 13. In pair 09, why would a scanner that only knows `@server.tool()` report nothing?
-14. Someone says "100% precision, impressive". What is the honest reply?
+14. In pair 10, which single character is missing, and what does it let through?
+15. A scanner flags a bug and also flags the fixed version. What does that say about the first alert?
+16. Why did the scanner have to be frozen before the fresh test?
+17. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

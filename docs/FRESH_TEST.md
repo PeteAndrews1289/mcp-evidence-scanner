@@ -119,3 +119,25 @@ Why the 27 were false alarms:
 | False alarms, all 13 files | 25 | 40 | 57 |
 | Most common cause | Things it does not understand | Checks, mainly yes/no helpers | Checks it does not understand, but few were yes/no helpers |
 | Most likely missed | `aws-mcp` | `kicad-mcp-pro` | `aws-mcp` |
+
+## After the test: recognizing the fixes
+
+**The score above stands.** These servers have now been used to improve the scanner, so what follows is not a fair score.
+
+We taught the scanner more ways of writing a folder check, and what a yes/no helper such as `is_inside(path)` proves.
+Then we ran the old and new scanner on all 28 packages from both tests and compared every line.
+
+| | Frozen scanner | After the change |
+|---|---|---|
+| Fixed versions where the published fix is recognized | 0 of 3 | **3 of 3** |
+| Known bugs found | 4 of 5, one partly | 4 of 5, one partly |
+| Findings | 91 | 79 |
+| False alarms | 57 | **45** |
+| High-confidence lines that are false alarms | 20 of 21 | 21 of 22 |
+
+- All 12 lines that disappeared had been judged false alarms. No real mistake or line under review was lost.
+- Nothing changed on the 15 packages from the [first test](REAL_WORLD_TEST.md).
+- One false alarm went from medium to high confidence. Two inputs reach that line. The scanner now understands the
+  check on one, which leaves the other: a search pattern that only picks from existing files.
+
+What is left is mostly input that picks from a list and never becomes part of the path. Confidence is still not useful.
