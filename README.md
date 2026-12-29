@@ -1,0 +1,70 @@
+# MCP evidence scanner
+
+Finds places in Python MCP servers where tool input reaches a shell, a file path or a URL unsafely.
+It shows the evidence for every finding and measures its own accuracy.
+
+It reads code without running it, and the scanner itself has no dependencies.
+
+## Why
+
+MCP scanners already exist, but [a 2026 study](https://arxiv.org/abs/2607.11086) found that fewer than
+half of the alerts it sampled were real. This project aims for fewer findings that you can check yourself:
+
+- **Evidence:** each finding shows the line, the path the input took to get there, and why it matters.
+- **Capabilities are not vulnerabilities:** "this tool runs programs" is listed separately from "this tool can be attacked".
+- **A published score:** the scanner is tested on servers whose vulnerabilities are proven by working attacks.
+
+## Setup
+
+In PowerShell, from this folder. On Windows, keep the project somewhere with a short path, such as
+`C:\code\mcp-evidence-scanner`, because pip can fail on very long paths.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+## Use
+
+```powershell
+.\.venv\Scripts\mcp-evidence.exe scan path\to\server
+.\.venv\Scripts\mcp-evidence.exe evaluate corpus
+.\.venv\Scripts\python.exe -m pytest
+```
+
+`scan` exits with 0 if it finds nothing, 1 if it finds vulnerabilities, and 2 if a file could not be scanned.
+
+## Current score
+
+| | Result |
+|---|---|
+| Precision (how many findings were real) | 3 of 3 |
+| Recall (how many real bugs were found) | 3 of 4 |
+
+Eight small servers written alongside the scanner are a regression test, not proof of accuracy on real
+code. The next step is to score it on servers it has never seen.
+
+## The corpus
+
+Each folder holds a vulnerable server and a fixed one. `tests/test_corpus.py` attacks both through a real
+MCP client: the attack must work on the first and fail on the second.
+
+**The vulnerable servers really are exploitable. Do not connect them to an MCP client you use.**
+
+| Case | Bug | Found? |
+|---|---|---|
+| `01_shell_command` | Input is pasted into a shell command | Yes |
+| `02_file_path` | Input can escape the intended folder | Yes |
+| `03_url_fetch` | Input can point at internal services | Yes |
+| `04_shell_via_helper` | Same as 01, but inside a helper function | **No** |
+
+## Known limits
+
+- Input is not followed into helper functions or other files (case 04).
+- Only tools declared with `@server.tool()` are checked, not ones built on the SDK's low-level `Server`.
+- It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
+- It understands two safety checks: `resolve()` followed by `is_relative_to()`, and a host allowlist on the
+  same parsed URL that is fetched. Other checks that can stop the tool lower the confidence to medium.
+- It does not check whether an allowed host can redirect somewhere else.
+
+New to the project? Start with [docs/GUIDE.md](docs/GUIDE.md).

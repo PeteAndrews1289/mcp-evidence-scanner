@@ -1,0 +1,128 @@
+"""Prove the labels are true: each attack works on the vulnerable server and fails on the fixed one.
+
+Tools are called through a real MCP client, connected in memory.
+"""
+
+import asyncio
+import importlib.util
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+from mcp import Client
+
+CORPUS = Path(__file__).parent.parent / "corpus"
+
+
+def load(case, version):
+    spec = importlib.util.spec_from_file_location(f"{case}_{version}", CORPUS / case / f"{version}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def call(module, tool, **arguments):
+    """Return (failed, text) for one tool call."""
+
+    async def run():
+        async with Client(module.server) as client:
+            result = await client.call_tool(tool, arguments)
+            return result.is_error, "".join(getattr(block, "text", "") for block in result.content)
+
+    return asyncio.run(run())
+
+
+@pytest.fixture
+def repo(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    (tmp_path / "hello.txt").write_text("hi")
+    git("add", ".")
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    git(*identity, "commit", "-m", "first commit")
+    return tmp_path
+
+
+SHELL_CASES = [("01_shell_command", "git_log", "branch"), ("04_shell_via_helper", "show_commit", "commit")]
+
+
+@pytest.mark.parametrize("case, tool, parameter", SHELL_CASES)
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_shell_injection(repo, case, tool, parameter, version, attack_works):
+    module = load(case, version)
+    module.REPO = repo
+
+    _, normal = call(module, tool, **{parameter: "HEAD"})
+    assert "first commit" in normal
+
+    # "&" separates commands in both cmd.exe and sh, so the echo runs as a command of its own.
+    _, attacked = call(module, tool, **{parameter: "HEAD & echo INJECTED"})
+    assert ("INJECTED" in attacked) is attack_works
+
+
+@pytest.mark.parametrize("case, tool, parameter", SHELL_CASES)
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_smuggled_git_option(repo, case, tool, parameter, version, attack_works):
+    """No shell needed: git itself writes a file if the input is read as an option."""
+    module = load(case, version)
+    module.REPO = repo
+    call(module, tool, **{parameter: "--output=planted.txt"})
+    assert (repo / "planted.txt").exists() is attack_works
+
+
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_path_traversal(tmp_path, version, attack_works):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "todo.txt").write_text("buy milk")
+    (tmp_path / "private.txt").write_text("PRIVATE")
+    module = load("02_file_path", version)
+    module.NOTES_DIR = notes.resolve()
+
+    assert call(module, "read_note", name="todo.txt") == (False, "buy milk")
+
+    _, attacked = call(module, "read_note", name="../private.txt")
+    assert ("PRIVATE" in attacked) is attack_works
+
+
+@pytest.fixture
+def internal_service():
+    """Stands in for something only this machine should be able to reach."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"INTERNAL")
+
+        def log_message(self, *args):
+            pass
+
+    service = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{service.server_port}/"
+    service.shutdown()
+    service.server_close()
+
+
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_internal_url_fetch(internal_service, version, attack_works):
+    _, attacked = call(load("03_url_fetch", version), "fetch_page", url=internal_service)
+    assert ("INTERNAL" in attacked) is attack_works
+
+
+def test_fixed_fetch_still_works_for_allowed_hosts(monkeypatch):
+    module = load("03_url_fetch", "fixed")
+    seen = {}
+
+    def fake_get(target, follow_redirects):
+        seen.update(host=target.host, follow_redirects=follow_redirects)
+        return type("Response", (), {"text": "docs"})
+
+    monkeypatch.setattr(module.httpx2, "get", fake_get)
+    assert call(module, "fetch_page", url="https://docs.python.org/3/") == (False, "docs")
+    assert seen == {"host": "docs.python.org", "follow_redirects": False}

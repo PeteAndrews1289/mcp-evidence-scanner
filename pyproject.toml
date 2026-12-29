@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-evidence-scanner"
+version = "0.1.0"
+description = "Finds unsafe tool input in Python MCP servers, shows the evidence, and measures its own accuracy."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["mcp==2.4.1", "pytest>=9"]
+
+[project.scripts]
+mcp-evidence = "mcp_evidence.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
