@@ -38,8 +38,8 @@ python -m venv .venv
 
 | | Result |
 |---|---|
-| Precision (how many findings were real) | 3 of 3 |
-| Recall (how many real bugs were found) | 3 of 4 |
+| Precision (how many findings were real) | 4 of 4 |
+| Recall (how many real bugs were found) | 4 of 4 |
 
 Eight small servers written alongside the scanner are a regression test, not proof of accuracy on real
 code. The next step is to score it on servers it has never seen.
@@ -56,11 +56,13 @@ MCP client: the attack must work on the first and fail on the second.
 | `01_shell_command` | Input is pasted into a shell command | Yes |
 | `02_file_path` | Input can escape the intended folder | Yes |
 | `03_url_fetch` | Input can point at internal services | Yes |
-| `04_shell_via_helper` | Same as 01, but inside a helper function | **No** |
+| `04_shell_via_helper` | Same as 01, but inside a helper function | Yes |
 
 ## Known limits
 
-- Input is not followed into helper functions or other files (case 04).
+- **False alarms when the safety check is in a helper.** If a tool calls `require_inside(path)` or uses the
+  checked path a helper returns, the scanner does not see that the input is now safe.
+- Input is followed into top-level functions in the same file, but not into methods or other files.
 - Only tools declared with `@server.tool()` are checked, not ones built on the SDK's low-level `Server`.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
 - It understands two safety checks: `resolve()` followed by `is_relative_to()`, and a host allowlist on the

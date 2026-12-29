@@ -62,11 +62,14 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **Fix:** allow only named hosts over HTTPS, and do not follow redirects.
 - **The part people miss:** redirects. An allowed site could send the request on to an internal address.
 
-### 04: The one the scanner misses
+### 04: The same bug, split across two functions
 
-This is the same bug as 01, with the dangerous call moved into `run_command()`. The scanner looks at one tool
-at a time and does not follow the input into other functions. Real servers do this constantly, so it is the
-most important gap to close.
+- **Bug:** the same as 01, but the tool passes the input to `run_command()`, and the shell call is in there.
+- **Attack:** the same as 01.
+- **Fix:** the helper takes a list and never starts a shell.
+- **The part people miss:** neither function looks dangerous alone. The tool never mentions a shell, and the
+  helper never mentions tool input. The first version of the scanner missed this, because it only looked
+  inside the tool. Now it follows the input into the helper.
 
 ## 5. How the scanner works
 
@@ -77,7 +80,10 @@ All of it is in `src/mcp_evidence/scanner.py`. The technique is called **taint t
 3. **Mark the inputs as tainted.** Types such as `int` are skipped, because the MCP SDK rejects anything else.
 4. **Follow the taint.** In `command = f"git log {branch}"`, `branch` is tainted, so `command` is too.
 5. **Look for sinks.** A sink is a dangerous call. Tainted value plus sink equals a finding.
-6. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
+6. **Follow helpers.** When a tool calls another function in the same file, work out which inputs land in
+   which parameters, then walk that function with the same rules. `_follow()` and `_arguments()` do this. The
+   technical name is *interprocedural* taint tracking, meaning "across functions".
+7. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
    code only runs when the path is inside the folder. `_proves()` works this out.
 
 If the scanner sees a check it does not understand, it still reports the finding, but with medium confidence
@@ -90,8 +96,9 @@ and the line number of the check. It would rather say "look here" than guess.
 
 They pull against each other. Report everything and recall is perfect but precision is awful.
 
-Be upfront that 3 of 3 and 3 of 4 come from servers written alongside the scanner. That shows it does what
-was intended. It does not show how well it does on other people's code.
+Be upfront that 4 of 4 on both comes from servers written alongside the scanner. That shows it does what
+was intended. It does not show how well it does on other people's code. We already know one way it gets
+things wrong: if the safety check is inside a helper, it reports a bug that is not there.
 
 ## 7. Check yourself
 
@@ -103,7 +110,8 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 4. An attacker could just visit a URL themselves. Why does it matter that the server fetches it?
 5. In `if not inside and strict: raise`, why is the check not good enough?
 6. Why does the scanner list `01_shell_command/fixed.py` as a capability and not a vulnerability?
-7. Someone says "100% precision, impressive". What is the honest reply?
+7. How does the scanner catch pair 04's vulnerable server without flagging the fixed one?
+8. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

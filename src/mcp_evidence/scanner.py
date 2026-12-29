@@ -3,6 +3,7 @@
 This is "taint tracking". Every tool parameter starts out tainted (an attacker may control it).
 We walk the tool's statements in order, note which variables the taint spreads to, and report
 when a tainted value reaches a "sink": a call that runs a shell, opens a file or fetches a URL.
+When the tool calls another function in the same file, we follow the taint into that function too.
 """
 
 import ast
@@ -34,6 +35,8 @@ SAFE_TYPES = {"int", "float", "bool", "Literal", "Context", "None"}
 # "https://api.example.com/..." or, for clients with a base_url, "/cities/...".
 FIXED_HOST = re.compile(r"https?://[^/?#]+[/?#]|/[^/]")
 
+FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+
 
 @dataclass(frozen=True)
 class Taint:
@@ -61,19 +64,22 @@ class Report:
 def scan_source(source: str) -> list[Report]:
     tree = ast.parse(source)
     aliases, constants = _imports(tree), _string_constants(tree)
+    functions = {node.name: node for node in tree.body if isinstance(node, FUNCTION)}
     reports = []
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_tool(node):
-            reports += _ToolScan(node, source.splitlines(), dict(aliases), constants).run()
+        if isinstance(node, FUNCTION) and _is_tool(node):
+            reports += _ToolScan(node, source.splitlines(), dict(aliases), constants, functions).run()
     return sorted(reports, key=lambda report: report.line)
 
 
 class _ToolScan:
     """Walks one tool. `state` maps variable names to Taint; a missing name is untainted."""
 
-    def __init__(self, tool, lines, aliases, constants):
+    def __init__(self, tool, lines, aliases, constants, functions):
         self.tool, self.lines = tool, lines
         self.aliases, self.constants = aliases, constants
+        self.functions = functions  # the file's top-level functions, by name
+        self.followed = set()  # helper calls already walked, so recursion cannot loop forever
         self.reports = []
 
     def run(self):
@@ -236,9 +242,41 @@ class _ToolScan:
 
     def _check_calls(self, node, state):
         for call in ast.walk(node):
-            sink = self._sink(call, state) if isinstance(call, ast.Call) else None
+            if not isinstance(call, ast.Call):
+                continue
+            sink = self._sink(call, state)
             if sink:
                 self._report(call, *sink, state)
+            elif isinstance(call.func, ast.Name) and call.func.id in self.functions:
+                self._follow(self.functions[call.func.id], call, state)
+
+    # --- Helpers: carry the taint from the call into the function being called
+
+    def _follow(self, helper, call, state):
+        inside = self._arguments(helper, call, state)
+        # The same helper with the same kind of input gives the same answer, so walk it only once.
+        facts = frozenset((name, t.param, t.safe_for, t.resolved, t.checked_at) for name, t in inside.items())
+        if (helper.name, facts) in self.followed:
+            return
+        self.followed.add((helper.name, facts))
+        self._block(helper.body, inside)
+
+    def _arguments(self, helper, call, state):
+        """Return the helper's starting state: which of its parameters receive tool input."""
+        args = helper.args
+        positional = args.posonlyargs + args.args
+        named = {p.arg: p for p in positional + args.kwonlyargs}
+        pairs = [(positional[i] if i < len(positional) else args.vararg, v) for i, v in enumerate(call.args)]
+        pairs += [(named.get(k.arg, args.kwarg), k.value) for k in call.keywords]
+
+        inside = {}
+        for param, value in pairs:
+            taint = self._taint(value, state)
+            if param and taint:
+                step = (param.lineno, f"{helper.name}({param.arg})")
+                taint = replace(taint, steps=taint.steps + (step,))
+                inside[param.arg] = _riskier(inside[param.arg], taint) if param.arg in inside else taint
+        return inside
 
     def _sink(self, call, state):
         """Return (rule, the value that matters, whether that value could be an attack), or None."""

@@ -19,10 +19,9 @@ def scan_tool(body, params="x: str", top="", kind="vulnerability"):
 def test_score_on_the_corpus():
     """If a change moves these numbers, that should be a decision and not an accident."""
     score = evaluate(CORPUS)
-    assert len(score.correct) == 3
+    assert len(score.correct) == 4
     assert score.false_alarms == set()
-    # Known gap: taint is not followed into helper functions yet.
-    assert score.missed == {("04_shell_via_helper/vulnerable.py", "shell-command", "show_commit")}
+    assert score.missed == set()
 
 
 def test_evidence_shows_the_whole_path():
@@ -100,8 +99,54 @@ def test_a_check_that_only_logs_protects_nothing():
     assert report.confidence == "high"
 
 
-def test_functions_that_are_not_tools_are_ignored():
+def test_functions_no_tool_calls_are_ignored():
     assert scan_source("import os\ndef helper(x):\n    os.system(x)") == []
+
+
+def test_evidence_follows_input_into_a_helper():
+    [report] = scan_tool("return go(f'ls {x}')", top="import os\ndef go(command):\n    os.system(command)")
+    assert report.tool == "tool"
+    assert report.steps == ["tool input x (line 5)", "go(command) (line 2)", "os.system() (line 3)"]
+
+
+@pytest.mark.parametrize(
+    "top, body",
+    [
+        ("def go(folder, command):\n    os.system(command)", "go(ROOT, x)"),
+        ("def go(folder, command):\n    os.system(command)", "go(command=x, folder=ROOT)"),
+        ("def go(*parts):\n    os.system(' '.join(parts))", "go('ls', '-l', x)"),
+        ("def go(**options):\n    os.system(options['command'])", "go(command=x)"),
+        ("async def go(command):\n    os.system(command)", "await go(x)"),
+        ("def outer(a):\n    inner(a)\ndef inner(b):\n    os.system(b)", "outer(x)"),
+        ("def go(command, tries):\n    os.system(command)\n    go(command, tries - 1)", "go(x, 3)"),  # recursive
+    ],
+)
+def test_reports_through_helpers(top, body):
+    assert len(scan_tool(body, top="import os\n" + top)) == 1
+
+
+@pytest.mark.parametrize(
+    "top, body",
+    [
+        # The input lands in `folder`, which never reaches the shell.
+        ("def go(folder, command):\n    print(folder)\n    os.system(command)", "go(x, 'ls')"),
+        # A check made by the tool still counts inside the helper...
+        (
+            "def load(p):\n    return p.read_text()",
+            "p = (ROOT / x).resolve()\nif not p.is_relative_to(ROOT):\n    raise ValueError\nreturn load(p)",
+        ),
+        # ...and so does one made by the helper itself.
+        (
+            "def load(name):\n    p = (ROOT / name).resolve()\n    if p.is_relative_to(ROOT):\n        return p.read_text()",
+            "return load(x)",
+        ),
+        ("import httpx\ndef fetch(url):\n    return httpx.get(url)", "fetch(f'https://api.example.com/{x}')"),
+    ],
+)
+def test_safe_use_of_a_helper_is_a_capability(top, body):
+    top = "import os\n" + top
+    assert scan_tool(body, top=top) == []
+    assert len(scan_tool(body, top=top, kind="capability")) == 1
 
 
 def test_scanning_never_runs_the_code(tmp_path):
