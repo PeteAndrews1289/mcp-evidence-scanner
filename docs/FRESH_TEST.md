@@ -1,0 +1,75 @@
+# Fresh test
+
+The servers in [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md) were used to decide what to build, so scores on them flatter the
+scanner. This test uses servers it has not been tuned on.
+
+## Rules
+
+1. The list, the predictions and the scanner are fixed before we look at any results.
+2. The scanner is frozen at commit `559b0db`. Fixes come after the score is written down, and do not change it.
+3. Code is only read. Nothing is installed or run.
+4. Every finding is judged by hand, as a mistake, intended access, or a false alarm.
+5. Possible new bugs are kept out of this file until the maintainers have been told.
+
+## How the servers were chosen
+
+Chosen on 2026-12-29, without looking at any of their code.
+
+**Popular:** the five most downloaded packages with "mcp" in the name on the
+[top PyPI packages list](https://hugovk.github.io/top-pypi-packages/) of 2026-12-01 that are servers with their own
+tools and ship as plain Python. Libraries, proxies and servers we have already used were skipped.
+
+**Known bugs:** from GitHub's reviewed advisories for Python, newest first: three for file paths, one for shell
+commands and one for URLs. The bug has to be reachable through a tool's input, and be a kind the scanner claims to
+find.
+
+## Part A: popular servers
+
+| Package | Version | Size | Downloads |
+|---|---|---|---|
+| `mcp-for-blender` | 2.7.1 | 308 KB | 3,044,445 |
+| `mcp-server-time` | 2026.12.25 | 17 KB | 635,507 |
+| `ha-mcp` | 10.0.1 | 4.5 MB | 630,666 |
+| `postgres-mcp` | 0.4.0 | 101 KB | 550,657 |
+| `lean-lsp-mcp` | 0.33.0 | 109 KB | 373,412 |
+
+## Part B: servers with a published bug
+
+| Package | Kind | Vulnerable | Fixed | Size | Advisory |
+|---|---|---|---|---|---|
+| `kicad-mcp-pro` | file-path | 4.20.0 | 4.20.1 | 1.5 MB each | [GHSA-wfmg-598x-58c5](https://github.com/advisories/GHSA-wfmg-598x-58c5) |
+| `djust` | file-path | 1.2.3 | 1.2.4 | 9.4 MB each | [GHSA-r57g-mc79-8hj2](https://github.com/advisories/GHSA-r57g-mc79-8hj2) |
+| `phantom-audio` | file-path | 1.3.0 | 1.3.1 | 0.1 MB each | [GHSA-52vm-mxx8-f227](https://github.com/advisories/GHSA-52vm-mxx8-f227) |
+| `aws-mcp` | shell-command | 1.7.0 | none | 33 KB | [GHSA-fgmx-xfp3-w28p](https://github.com/advisories/GHSA-fgmx-xfp3-w28p) |
+| `mcp-url-downloader` | url-fetch | 0.1.0 | none | 8 KB | [GHSA-h7xc-4mv8-59fj](https://github.com/advisories/GHSA-h7xc-4mv8-59fj) |
+
+### Newer advisories that were skipped
+
+| Package | Why |
+|---|---|
+| `mcp-shell-server`, `dbt-mcp` | Input smuggled in as a command option, which the README says the scanner does not detect |
+| `stata-mcp` | Input injected into Stata's own language, not a shell |
+| `blender-mcp` | The bad path comes from another website's reply, not from the tool's input |
+| `codebase-memory-mcp` | Input smuggled in as a git option |
+
+These are still real bugs that the scanner would miss. The score only covers the kinds it claims to find.
+
+### What we already know
+
+To check that each bug fits the rules, we read the advisory titles and the first lines of some of them. For `djust`
+and `mcp-url-downloader` those lines name the function with the bug.
+
+## Predictions
+
+Written on 2026-12-29, before anything was downloaded. Claude had seen the other predictions before writing its own.
+
+| Question | peteandrews1289 | Claude |
+|---|---|---|
+| Known bugs found, out of 5 | 1, maybe 2. It has had difficulty with new material | 3 |
+| False alarms, counted once per line of code across all 13 files | 25. A few servers may dominate, but others can add some too | 40, mostly from the largest servers |
+| Most common cause of false alarms | Similar to before: things it does not understand | Checks it does not understand, mainly helpers that answer yes or no |
+| Which known bug is most likely to be missed | `aws-mcp` | `kicad-mcp-pro`, because the path may go to another program instead of a call the scanner knows |
+
+## Results
+
+Not run yet.
