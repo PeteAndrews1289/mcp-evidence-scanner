@@ -36,13 +36,14 @@ python -m venv .venv
 
 ## Current score
 
-| | Result |
-|---|---|
-| Precision (how many findings were real) | 5 of 5 |
-| Recall (how many real bugs were found) | 5 of 5 |
+| | Our own servers | Real servers |
+|---|---|---|
+| Precision (how many findings were real) | 5 of 5 | 0 of 6, with 1 more under review |
+| Recall (how many real bugs were found) | 5 of 5 | 0 of 5 |
 
-Ten small servers written alongside the scanner are a regression test, not proof of accuracy on real
-code. The next step is to score it on servers it has never seen.
+**Do not rely on this scanner yet.** It works on the small servers written alongside it, but on real ones it
+missed every known bug, mostly because it cannot follow input into other files. A result of zero findings does
+not mean a server is safe. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
 
 ## The corpus
 
