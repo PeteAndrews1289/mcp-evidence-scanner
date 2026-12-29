@@ -32,18 +32,19 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-`scan` exits with 0 if it finds nothing, 1 if it finds vulnerabilities, and 2 if a file could not be scanned.
+`scan` exits with 0 if it finds nothing and noticed no blind spots, 1 if it finds vulnerabilities, 2 if a file
+could not be scanned, and 3 if it found nothing but could not see everything.
 
 ## Current score
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 5 of 5 | 0 of 6, with 1 more under review |
-| Recall (how many real bugs were found) | 5 of 5 | 0 of 5 |
+| Precision (how many findings were real) | 6 of 6 | 0 of 10, with 1 more under review |
+| Recall (how many real bugs were found) | 6 of 6 | 1 of 5 |
 
 **Do not rely on this scanner yet.** It works on the small servers written alongside it, but on real ones it
-missed every known bug, mostly because it cannot follow input into other files. A result of zero findings does
-not mean a server is safe. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
+misses most known bugs, mainly because it cannot follow input into class methods. It now lists what it could not
+follow, so read that part of the output before trusting a result of zero. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
 
 ## The corpus
 
@@ -59,13 +60,19 @@ MCP client: the attack must work on the first and fail on the second.
 | `03_url_fetch` | Input can point at internal services | Yes |
 | `04_shell_via_helper` | Same as 01, but inside a helper function | Yes |
 | `05_check_in_helper` | A helper notices a bad path but does not stop the tool | Yes |
+| `06_other_file` | Same as 02, but the file is opened by code in another file | Yes |
 
 ## Known limits
 
 - **False alarms when a helper returns the checked value.** `path = checked_path(name)` is still reported, even
   if the helper checks the path properly. A helper that raises, such as `require_inside(path)`, is understood.
-- Input is followed into top-level functions in the same file, but not into methods or other files.
-- Only tools declared with `@server.tool()` are checked, not ones built on the SDK's low-level `Server`.
+- Input is followed into top-level functions, including in other files, but not into class methods. These calls
+  are listed as blind spots.
+- Only tools declared with `@server.tool()` are checked. `server.tool()(function)`, `add_tool()` and the SDK's
+  low-level `Server` are listed as blind spots.
+- The list of blind spots is not complete either. Calls assumed to be harmless are left out, and some code, such
+  as functions defined inside other functions, is not tracked closely.
+- It cannot tell a tool that is *meant* to open any file from one that does so by mistake.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
 - It understands two safety checks: `resolve()` followed by `is_relative_to()`, and a host allowlist on the
   same parsed URL that is fetched. Other checks that can stop the tool lower the confidence to medium.

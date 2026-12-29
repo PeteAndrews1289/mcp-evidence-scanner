@@ -2,48 +2,76 @@
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path
 
-from .evaluate import evaluate, read_source
-from .scanner import scan_source
+from .evaluate import evaluate
+from .project import Project
+from .scanner import scan_project
 
-SKIP_FOLDERS = {".venv", "venv", "node_modules", ".git", "__pycache__", "site-packages"}
+SHOW_AT_MOST = 10
 
 
 def scan_command(target: Path) -> int:
-    """Exit code: 0 nothing found, 1 vulnerabilities found, 2 something could not be scanned."""
+    """Exit code: 0 nothing found, 1 vulnerabilities, 2 a file could not be scanned, 3 blind spots."""
     if not target.exists():
         print(f"No such file or folder: {target}", file=sys.stderr)
         return 2
-    files = [target] if target.is_file() else sorted(
-        p for p in target.rglob("*.py") if not SKIP_FOLDERS & set(p.relative_to(target).parts)
-    )
-    if not files:
+    project = Project.read(target)
+    if not project.modules and not project.unreadable:
         print(f"No Python files in {target}", file=sys.stderr)
         return 2
 
-    vulnerabilities, unreadable = 0, 0
-    for path in files:
-        try:
-            reports = scan_source(read_source(path))
-        except (OSError, SyntaxError, ValueError) as error:
-            unreadable += 1
-            print(f"\n{path}\n  NOT SCANNED: {error}")
-            continue
-        if reports:
-            print(f"\n{path}")
-        for report in reports:
-            if report.kind == "vulnerability":
-                vulnerabilities += 1
-                print(f"  VULNERABLE {report.rule} in tool {report.tool} (confidence: {report.confidence})")
-                print(f"    line {report.line}: {report.code}")
-                print(f"    path: {' -> '.join(report.steps)}")
-                print(f"    why:  {report.why}")
-            else:
-                print(f"  capability {report.rule} in tool {report.tool}, line {report.line}: {report.why}")
+    result = scan_project(project)
+    # Many tools can reach the same line. That is one thing to fix, so show it once.
+    findings = {}
+    for report in result.reports:
+        findings.setdefault((report.kind, report.rule, report.file, report.line), []).append(report)
+    vulnerabilities = 0
+    for (kind, rule, file, line), reports in findings.items():
+        tools = sorted({report.tool for report in reports})
+        named = f"tool {tools[0]}" + (f" and {len(tools) - 1} more" if len(tools) > 1 else "")
+        if kind == "vulnerability":
+            vulnerabilities += 1
+            example = min(reports, key=lambda report: (report.confidence != "high", len(report.steps)))
+            print(f"VULNERABLE {rule} in {named} (confidence: {example.confidence})")
+            print(f"  {file}:{line}: {example.code}")
+            print(f"  path: {' -> '.join(example.steps)}")
+            print(f"  why:  {example.why}")
+        else:
+            print(f"capability {rule} in {named}, {file}:{line}: {reports[0].why}")
+    for path, error in project.unreadable.items():
+        print(f"NOT SCANNED {path}: {error}")
 
-    print(f"\nFiles: {len(files)}. Vulnerabilities: {vulnerabilities}. Not scanned: {unreadable}.")
-    return 2 if unreadable else 1 if vulnerabilities else 0
+    files = len(project.modules) + len(project.unreadable)
+    print(f"\nFiles: {files}. Tools found: {result.tools}. Vulnerabilities: {vulnerabilities}.")
+    print_blind_spots(result, len(project.unreadable))
+    if project.unreadable:
+        return 2
+    return 1 if vulnerabilities else 3 if result.has_blind_spots else 0
+
+
+def print_blind_spots(result, unreadable):
+    if not result.has_blind_spots and not unreadable:
+        print("No blind spots noticed in the tools that were found.")
+        return
+    print("\nINCOMPLETE: this server could have vulnerabilities the scanner cannot see.")
+    if unreadable:
+        print(f"- {unreadable} files could not be scanned.")
+    if not result.tools:
+        print("- No tools were found, so nothing was checked.")
+    for title, spots in (
+        ("tool registrations were not understood", result.unknown_tools),
+        ("calls receive tool input but could not be followed", result.unknown_calls),
+    ):
+        if spots:
+            print(f"- {len(spots)} {title}:")
+            counts = Counter(spot.code for spot in spots)
+            for code, count in counts.most_common(SHOW_AT_MOST):
+                first = next(spot for spot in spots if spot.code == code)
+                print(f"    {code} ({first.file}:{first.line}{f' and {count - 1} more' if count > 1 else ''})")
+            if len(counts) > SHOW_AT_MOST:
+                print(f"    ...and {len(counts) - SHOW_AT_MOST} others")
 
 
 def evaluate_command(corpus: Path) -> int:

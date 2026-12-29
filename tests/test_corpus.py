@@ -6,6 +6,7 @@ Tools are called through a real MCP client, connected in memory.
 import asyncio
 import importlib.util
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -17,9 +18,16 @@ CORPUS = Path(__file__).parent.parent / "corpus"
 
 
 def load(case, version):
-    spec = importlib.util.spec_from_file_location(f"{case}_{version}", CORPUS / case / f"{version}.py")
+    folder = CORPUS / case / version
+    file = folder / "server.py" if folder.is_dir() else folder.with_suffix(".py")
+    spec = importlib.util.spec_from_file_location(f"{case}_{version}", file)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules.pop("notes_store", None)  # both versions of case 06 have a file with this name
+    sys.path.insert(0, str(file.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
     return module
 
 
@@ -75,14 +83,14 @@ def test_smuggled_git_option(repo, case, tool, parameter, version, attack_works)
 
 
 @pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
-@pytest.mark.parametrize("case", ["02_file_path", "05_check_in_helper"])
+@pytest.mark.parametrize("case", ["02_file_path", "05_check_in_helper", "06_other_file"])
 def test_path_traversal(tmp_path, case, version, attack_works):
     notes = tmp_path / "notes"
     notes.mkdir()
     (notes / "todo.txt").write_text("buy milk")
     (tmp_path / "private.txt").write_text("PRIVATE")
     module = load(case, version)
-    module.NOTES_DIR = notes.resolve()
+    getattr(module, "notes_store", module).NOTES_DIR = notes.resolve()
 
     assert call(module, "read_note", name="todo.txt") == (False, "buy milk")
 

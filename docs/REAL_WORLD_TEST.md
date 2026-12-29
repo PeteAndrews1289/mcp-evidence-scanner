@@ -42,7 +42,7 @@ Each has a published bug of a type the scanner is meant to catch. We scan the ve
 `mcp-server-git` was left out of the recall score. Its published bug is input smuggled in as a git option, which
 the README already lists as something the scanner does not detect.
 
-## Results
+## First run
 
 Run on 2026-12-29 with the scanner as of commit `b01c070`.
 
@@ -82,3 +82,34 @@ Both predictions were partly right. Recall fell further, from 5 of 5 to 0 of 5, 
 
 The worst problem is that the scanner printed "Vulnerabilities: 0" for servers it could not see into. It should say
 what it could not follow. After that, the biggest gain is following input into other files.
+
+## Second run
+
+Run on 2026-12-29, the same day, on the same servers. Two changes: the scanner reports what it could not see, and
+it follows input into functions in other files. While checking the results we also fixed a false alarm about
+addresses built from constants, and made it report each line of code once however many tools reach it.
+
+| | First run | Second run |
+|---|---|---|
+| Known bugs found (part B) | 0 of 5 | **1 of 5** (`meta-ads-mcp`) |
+| Findings in part A that were real | no findings | **0 of 10**, with 1 more under review |
+| Scans that admit they are incomplete | 0 of 15 | **15 of 15** |
+
+**These servers are no longer a fair test.** We used them to decide what to fix. The next honest score needs servers
+we have not looked at.
+
+### What still hides the other four bugs
+
+| Package | What the scanner now says |
+|---|---|
+| `mcp-kubernetes-server` | No tools found, and 39 registrations not understood |
+| `code-graph-rag` | No tools found, and 1 low-level handler not understood |
+| `excel-mcp-server` | 117 calls not followed, including `load_workbook()` |
+| `mcp-atlassian` | 108 calls not followed, including the class methods that lead to the bug |
+
+### New false alarms
+
+- `windows-mcp`, ten lines: input does reach any file on the computer, but that is what the tool is for, and its
+  description says so. The scanner cannot tell intended access from a mistake.
+- `meta-ads-mcp` 1.0.115, three lines: the bug is fixed there, but by a check on the web address that the scanner does
+  not understand. It gives medium confidence both before and after the fix, so it cannot tell the two apart.

@@ -19,7 +19,7 @@ def scan_tool(body, params="x: str", top="", kind="vulnerability"):
 def test_score_on_the_corpus():
     """If a change moves these numbers, that should be a decision and not an accident."""
     score = evaluate(CORPUS)
-    assert len(score.correct) == 5
+    assert len(score.correct) == 6
     assert score.false_alarms == set()
     assert score.missed == set()
 
@@ -69,6 +69,10 @@ def test_safe_code_is_a_capability_not_a_vulnerability(body):
 def test_host_from_a_module_constant():
     body = "import httpx\nhttpx.get(f'{API}/alerts/{x}')"
     assert scan_tool(body, top="API = 'https://api.weather.gov'") == []
+    # A constant built from other constants is still fixed...
+    assert scan_tool(body, top="V = 'v2'\nAPI = f'https://api.weather.gov/{V}'") == []
+    # ...but not one that comes from somewhere we cannot see.
+    assert len(scan_tool(body, top="API = f'https://{load_host()}'")) == 1
 
 
 @pytest.mark.parametrize("annotation", ["int", "float | None", "Literal['a', 'b']", "Context"])
