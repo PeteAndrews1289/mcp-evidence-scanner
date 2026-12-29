@@ -12,5 +12,7 @@
   "06_other_file/vulnerable": [{"rule": "file-path", "tool": "read_note"}],
   "06_other_file/fixed": [],
   "07_class_method/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
-  "07_class_method/fixed.py": []
+  "07_class_method/fixed.py": [],
+  "08_returned_check/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
+  "08_returned_check/fixed.py": []
 }

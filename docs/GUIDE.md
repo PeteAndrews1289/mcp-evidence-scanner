@@ -97,6 +97,15 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **The part people miss:** `store.load` does not say which code will run. Many classes can have a method called
   `load`. You have to work out what `store` is first, and so does the scanner.
 
+### 08: The check that can be skipped
+
+- **Bug:** `checked_path(name)` checks the path and returns it. But if the file already exists, it returns early,
+  before the check.
+- **Attack:** the same as 02. The attacker wants a file that exists, so they always get the early exit.
+- **Fix:** check first, and only then return.
+- **The part people miss:** the name `checked_path` and the correct check inside it both look reassuring. What
+  matters is whether *every* `return` comes after the check.
+
 ## 5. How the scanner works
 
 `src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/classes.py` works out what each object is, and
@@ -115,7 +124,8 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
    is no clue, or the clues disagree, do not guess: record a blind spot. This is called *type inference*.
 8. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
    code only runs when the path is inside the folder. `_proves()` works this out. If the check is in a helper,
-   it only counts when there is no way out of the helper that avoids it (`_proven_on_every_exit()`).
+   it only counts when there is no way out of the helper that avoids it (`_proven_on_every_exit()`). For `path = checked_path(name)`, every value the helper can return must be either checked
+   or fixed (`_proven_about_result()`). The folder it is compared with must not come from the caller either.
 9. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
 
@@ -135,7 +145,7 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 7 of 7 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 8 of 8 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
 [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md): it first found 0 of 5 known bugs, and now finds 2 of 5.
 
@@ -157,7 +167,8 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 9. In `store.load(name)`, what does the scanner need to know first, and what does it do when it cannot tell?
 10. Why did admitting blind spots come before finding more bugs?
 11. A file manager tool can open any file on the computer. Bug, false alarm, or something else?
-12. Someone says "100% precision, impressive". What is the honest reply?
+12. In pair 08 the check is written correctly. Why is the server still vulnerable?
+13. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

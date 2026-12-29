@@ -39,8 +39,8 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 7 of 7 | 14 of 40, with 2 more under review |
-| Recall (how many real bugs were found) | 7 of 7 | 2 of 5 |
+| Precision (how many findings were real) | 8 of 8 | 14 of 38, with 2 more under review |
+| Recall (how many real bugs were found) | 8 of 8 | 2 of 5 |
 
 10 of the 14 real findings are access the tool is *meant* to have, such as a file manager opening any file.
 Only 4 are mistakes. The real servers were also used to decide what to improve, so they flatter the scanner.
@@ -65,12 +65,13 @@ MCP client: the attack must work on the first and fail on the second.
 | `05_check_in_helper` | A helper notices a bad path but does not stop the tool | Yes |
 | `06_other_file` | Same as 02, but the file is opened by code in another file | Yes |
 | `07_class_method` | Same as 02, but the file is opened by a method of an object | Yes |
+| `08_returned_check` | A helper returns a checked path, but one way out skips the check | Yes |
 
 ## Known limits
 
-- **False alarms when a helper returns the checked value.** `path = checked_path(name)` is still reported, even
-  if the helper checks the path properly. A helper that raises, such as `require_inside(path)`, is understood.
-  This causes most of the false alarms on real servers.
+- **False alarms when a helper has an unchecked way out.** `path = checked_path(name)` is trusted only if every path
+  the helper can return was checked. If one exit skips the check, it is reported with medium confidence, even when
+  that exit can never happen in practice. This causes most of the false alarms on real servers.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
 - Only tools declared with `@server.tool()` are checked. `server.tool()(function)`, `add_tool()` and the SDK's

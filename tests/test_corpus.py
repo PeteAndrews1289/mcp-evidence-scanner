@@ -55,6 +55,7 @@ def repo(tmp_path):
     return tmp_path
 
 
+FILE_CASES = ["02_file_path", "05_check_in_helper", "06_other_file", "07_class_method", "08_returned_check"]
 SHELL_CASES = [("01_shell_command", "git_log", "branch"), ("04_shell_via_helper", "show_commit", "commit")]
 
 
@@ -83,7 +84,7 @@ def test_smuggled_git_option(repo, case, tool, parameter, version, attack_works)
 
 
 @pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
-@pytest.mark.parametrize("case", ["02_file_path", "05_check_in_helper", "06_other_file", "07_class_method"])
+@pytest.mark.parametrize("case", FILE_CASES)
 def test_path_traversal(tmp_path, case, version, attack_works):
     notes = tmp_path / "notes"
     notes.mkdir()

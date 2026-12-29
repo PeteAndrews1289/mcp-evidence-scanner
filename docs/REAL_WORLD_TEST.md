@@ -157,3 +157,33 @@ would remove most of them, so that matters more now than finding extra ways to r
 
 `mcp-kubernetes-server` and `code-graph-rag` are still hidden by how they register tools, and `excel-mcp-server` by
 `load_workbook()`, which the scanner does not know opens a file.
+
+## Fourth run
+
+Run on 2026-12-29, on the same servers. One change: the scanner understands helpers that check a value and return it.
+
+| | Third run | Fourth run |
+|---|---|---|
+| Known bugs found | 2 of 5 | 2 of 5 |
+| False alarms | 26 | **24** |
+| False alarms given high confidence | 14 | **2** |
+
+### We expected more
+
+After the third run we said this would remove most of the new false alarms, 18 lines in all. It removed 2, both in
+`mcp-atlassian` 0.22.0. The other 16 are in `jupyter-mcp-server`, whose helper starts like this:
+
+```python
+if serverapp is None or getattr(serverapp, "root_dir", None) is None:
+    return notebook_path
+```
+
+With no root folder set, the path comes back unchecked. We believe that does not happen in normal use, so we still
+count these as false alarms. But the scanner cannot know that from the code. It now reports them with medium
+confidence and points to the check. Trusting any helper that contains a check would have removed all 18, and would
+also have missed the bug in pair 08.
+
+### A bug in the scanner
+
+While testing this we found that the scanner accepted a check against a folder or host list chosen by the caller. An
+attacker who picks the folder can pass that check, so it proves nothing. This is fixed, and has tests.

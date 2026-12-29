@@ -130,6 +130,7 @@ class _ToolScan:
         self.depth = 0
         self.followed = {}  # helper calls already walked, and what each one proved
         self.exits = []  # the state at each `return` in the function being walked
+        self.returned = []  # (the value, its taint) at each of those returns
         self.reports = []
         self.unknown_calls = set()
 
@@ -203,6 +204,7 @@ class _ToolScan:
         elif isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
             if isinstance(stmt, ast.Return):
                 self.exits.append(state)
+                self.returned.append((stmt.value, self._taint(stmt.value, state) if stmt.value else None))
             return None
         for name, (before, safe_for, checked_at) in proven.items():
             if state.get(name) is before:  # skip a variable this same line has just replaced
@@ -242,6 +244,11 @@ class _ToolScan:
                 return [fact for value in test.values for fact in self._proves(value, outcome, state)]
             return []
 
+        # Comparing input with something the caller also chose proves nothing.
+        compared = test.args if isinstance(test, ast.Call) else getattr(test, "comparators", [])
+        if any(self._taint(value, state) for value in compared):
+            return []
+
         # path.is_relative_to(folder), which only means something after resolve()
         if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) and outcome:
             name = getattr(test.func.value, "id", None)
@@ -259,16 +266,36 @@ class _ToolScan:
     # --- Taint: does this expression contain tool input?
 
     def _taint(self, expr, state):
-        found = [state[name] for name in _names(expr) if name in state]
+        found = self._parts(expr, state)
         if not found:
             return None
         taint = reduce(_riskier, found)
         if FIXED_HOST.match(leading_text(expr, self.module.constants)[0]):
             taint = replace(taint, safe_for=taint.safe_for | {URL})
+        call = expr.value if isinstance(expr, ast.Await) else expr
+        if isinstance(call, ast.Call) and self._destination(call, state)[1]:
+            return taint  # one of the project's own functions, so _parts() has worked out what it returns
         if not isinstance(expr, ast.Name):
             is_resolve = isinstance(expr, ast.Call) and getattr(expr.func, "attr", "") == "resolve"
             taint = replace(taint, resolved=is_resolve)
         return taint
+
+    def _parts(self, node, state, awaited=False):
+        """The taint of each piece of tool input inside this expression."""
+        if isinstance(node, ast.Name):
+            return [state[node.id]] if node.id in state else []
+        if isinstance(node, ast.Call):
+            taint = self._returned_by_helper(node, state, awaited)
+            if taint:
+                return [taint]
+            # We do not know what comes back, so assume it contains whatever went in, with nothing proven.
+            sink, target = self._destination(node, state)
+            if target and not sink:
+                parts = [part for child in ast.iter_child_nodes(node) for part in self._parts(child, state)]
+                return [replace(part, resolved=False) for part in parts]
+        if isinstance(node, ast.Await):
+            return self._parts(node.value, state, awaited=True)
+        return [part for child in ast.iter_child_nodes(node) for part in self._parts(child, state)]
 
     def _assign(self, target, value, state, same_object=True):
         taint = self._taint(value, state)
@@ -296,8 +323,10 @@ class _ToolScan:
             sink, target = self._destination(call, state)
             if sink:
                 self._report(call, *sink, state)
-            elif target:
+            elif target and target.function:
                 self._follow(target, call, state)
+            elif target:
+                pass  # a class with no __init__ of its own, so there is nothing to walk
             else:
                 self._note_unknown_call(call, state)
 
@@ -332,29 +361,45 @@ class _ToolScan:
     # --- Helpers: carry the taint from the call into the function being called
 
     def _follow(self, target, call, state):
-        """Walk the helper. Return {parameter: (safe_for, checked_at)} for when it returns normally."""
+        """Walk the helper. Return (the taint that went in, what the helper proved about it).
+
+        The proof has two parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
+        and (safe_for, resolved, checked_at) for the value it returns, or None if we cannot tell.
+        """
         module, helper = target.module, target.function
-        if helper is None:  # a class with no __init__ of its own
-            return {}
         if _is_placeholder(helper) or self.depth >= MAX_CALL_DEPTH:
             self._note_unknown_call(call, state)
-            return {}
+            return {}, ({}, None)
         inside, types = self._arguments(target, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset((name, t.param, t.safe_for, t.resolved, t.checked_at) for name, t in inside.items())
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
         key = (module.name, helper.lineno, facts, classes)
         if key not in self.followed:
-            self.followed[key] = {}  # a recursive call finds this, and so proves nothing
-            caller = self.module, self.aliases, self.types, self.exits
-            self.module, self.aliases, self.types, self.exits = module, dict(module.aliases), types, []
+            self.followed[key] = {}, None  # a recursive call finds this, and so proves nothing
+            caller = self.module, self.aliases, self.types, self.exits, self.returned
+            self.module, self.aliases, self.types = module, dict(module.aliases), types
+            self.exits, self.returned = [], []
             self.depth += 1
             end = self._block(helper.body, inside)
             exits = self.exits + ([end] if end is not None else [])
-            self.module, self.aliases, self.types, self.exits = caller
+            returned = _proven_about_result(helper, self.returned)
+            self.module, self.aliases, self.types, self.exits, self.returned = caller
             self.depth -= 1
-            self.followed[key] = _proven_on_every_exit(helper, inside, exits)
-        return self.followed[key]
+            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned
+        return inside, self.followed[key]
+
+    def _returned_by_helper(self, call, state, awaited):
+        """For `checked_path(name)`: the taint of what comes back, or None if we cannot tell."""
+        sink, target = self._destination(call, state)
+        if sink or not _is_simple_call(target, awaited):
+            return None
+        inside, (_, returned) = self._follow(target, call, state)
+        if not inside or not returned:
+            return None
+        safe_for, resolved, checked_at = returned
+        taint = reduce(_riskier, inside.values())
+        return replace(taint, safe_for=safe_for, resolved=resolved, checked_at=checked_at)
 
     def _proven_by_helper(self, stmt, state):
         """If this whole statement is `helper(x)`, return what we now know about the variables passed."""
@@ -362,13 +407,9 @@ class _ToolScan:
         awaited = isinstance(value, ast.Await)
         call = value.value if awaited else value
         sink, target = self._destination(call, state) if isinstance(call, ast.Call) else (None, None)
-        if sink or not target or not target.function:
+        if sink or not _is_simple_call(target, awaited):
             return {}
-        helper = target.function
-        # An async helper that is not awaited never runs, and a decorator could change what a call does.
-        if helper.decorator_list or awaited != isinstance(helper, ast.AsyncFunctionDef):
-            return {}
-        proven = self._follow(target, call, state)
+        _, (proven, _) = self._follow(target, call, state)
         return {
             value.id: (state[value.id], *proven[param.arg])
             for param, value in _pair_arguments(target, call)
@@ -467,6 +508,33 @@ def _pair_arguments(target, call):
     named = {p.arg: p for p in positional + args.kwonlyargs}
     pairs = [(positional[i] if i < len(positional) else args.vararg, v) for i, v in enumerate(call.args)]
     return first + pairs + [(named.get(k.arg, args.kwarg), k.value) for k in call.keywords]
+
+
+def _is_simple_call(target, awaited):
+    """True if calling this function simply runs it and gives back what it returns."""
+    if not target or not target.function:
+        return False
+    # An async helper that is not awaited never runs, and a decorator could change what a call does.
+    helper = target.function
+    return not helper.decorator_list and awaited == isinstance(helper, ast.AsyncFunctionDef)
+
+
+def _proven_about_result(helper, returned):
+    """What is true of the returned value, whichever `return` was used. None if we cannot tell."""
+    if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(helper)):
+        return None
+    own_names = {n.id for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    own_names |= {n.arg for n in ast.walk(helper) if isinstance(n, ast.arg)}
+    taints = [taint for _, taint in returned if taint]
+    for value, taint in returned:
+        # No taint here can mean "a fixed value" or "we lost track". Only a fixed value is known to be safe.
+        if value and not taint and own_names & set(_names(value)):
+            return None
+    if not taints:
+        return None
+    taint = reduce(_riskier, taints)
+    # If only some exits are checked it is still reported, but point the reader to the check.
+    return taint.safe_for, taint.resolved, next((t.checked_at for t in taints if t.checked_at), None)
 
 
 def _proven_on_every_exit(helper, inside, exits):
