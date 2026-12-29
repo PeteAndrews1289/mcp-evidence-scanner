@@ -10,5 +10,7 @@
   "05_check_in_helper/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
   "05_check_in_helper/fixed.py": [],
   "06_other_file/vulnerable": [{"rule": "file-path", "tool": "read_note"}],
-  "06_other_file/fixed": []
+  "06_other_file/fixed": [],
+  "07_class_method/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
+  "07_class_method/fixed.py": []
 }

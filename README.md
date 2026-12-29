@@ -39,12 +39,15 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 6 of 6 | 0 of 10, with 1 more under review |
-| Recall (how many real bugs were found) | 6 of 6 | 1 of 5 |
+| Precision (how many findings were real) | 7 of 7 | 14 of 40, with 2 more under review |
+| Recall (how many real bugs were found) | 7 of 7 | 2 of 5 |
+
+10 of the 14 real findings are access the tool is *meant* to have, such as a file manager opening any file.
+Only 4 are mistakes. The real servers were also used to decide what to improve, so they flatter the scanner.
 
 **Do not rely on this scanner yet.** It works on the small servers written alongside it, but on real ones it
-misses most known bugs, mainly because it cannot follow input into class methods. It now lists what it could not
-follow, so read that part of the output before trusting a result of zero. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
+misses most known bugs, and most of what it reports is a false alarm. It lists what it could not follow, so read
+that part of the output before trusting a result of zero. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
 
 ## The corpus
 
@@ -61,13 +64,15 @@ MCP client: the attack must work on the first and fail on the second.
 | `04_shell_via_helper` | Same as 01, but inside a helper function | Yes |
 | `05_check_in_helper` | A helper notices a bad path but does not stop the tool | Yes |
 | `06_other_file` | Same as 02, but the file is opened by code in another file | Yes |
+| `07_class_method` | Same as 02, but the file is opened by a method of an object | Yes |
 
 ## Known limits
 
 - **False alarms when a helper returns the checked value.** `path = checked_path(name)` is still reported, even
   if the helper checks the path properly. A helper that raises, such as `require_inside(path)`, is understood.
-- Input is followed into top-level functions, including in other files, but not into class methods. These calls
-  are listed as blind spots.
+  This causes most of the false alarms on real servers.
+- Input is followed into functions and class methods, including in other files. A method is only followed when the
+  code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
 - Only tools declared with `@server.tool()` are checked. `server.tool()(function)`, `add_tool()` and the SDK's
   low-level `Server` are listed as blind spots.
 - The list of blind spots is not complete either. Calls assumed to be harmless are left out, and some code, such

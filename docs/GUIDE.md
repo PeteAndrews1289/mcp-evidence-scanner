@@ -89,24 +89,34 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **The part people miss:** you cannot tell whether `server.py` is safe by reading `server.py`. Real projects are
   split up like this, which is why the first version of the scanner found nothing in them.
 
+### 07: The same bug, inside an object
+
+- **Bug:** the same as 02, but the tool calls `store.load(name)`, and `load` is a method of the class `NoteStore`.
+- **Attack:** the same as 02.
+- **Fix:** `load` calls `self.require_inside(path)` before opening the file.
+- **The part people miss:** `store.load` does not say which code will run. Many classes can have a method called
+  `load`. You have to work out what `store` is first, and so does the scanner.
+
 ## 5. How the scanner works
 
-`src/mcp_evidence/project.py` loads the files and `src/mcp_evidence/scanner.py` does the analysis. The technique is
-called **taint tracking**.
+`src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/classes.py` works out what each object is, and
+`src/mcp_evidence/scanner.py` does the analysis. The technique is called **taint tracking**.
 
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
 2. **Find the tools.** Look for functions decorated with `@something.tool()`.
 3. **Mark the inputs as tainted.** Types such as `int` are skipped, because the MCP SDK rejects anything else.
 4. **Follow the taint.** In `command = f"git log {branch}"`, `branch` is tainted, so `command` is too.
 5. **Look for sinks.** A sink is a dangerous call. Tainted value plus sink equals a finding.
-6. **Follow helpers.** When a tool calls another function in the project, find it by reading the imports, work out which inputs land in
-   which parameters, then walk that function with the same rules. `_follow()` and `_arguments()` do this. The
+6. **Follow helpers.** When a tool calls another function in the project, find it by reading the imports, work
+   out which inputs land in which parameters, then walk that function with the same rules. `_follow()` and `_arguments()` do this. The
    technical name is *interprocedural* taint tracking, meaning "across functions".
-7. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
+7. **Follow methods.** For `store.load(name)`, first work out the class of `store`. Clues include
+   `store = NoteStore()`, a type hint such as `store: NoteStore`, or a function that returns a `NoteStore`. If there
+   is no clue, or the clues disagree, do not guess: record a blind spot. This is called *type inference*.
+8. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
    code only runs when the path is inside the folder. `_proves()` works this out. If the check is in a helper,
    it only counts when there is no way out of the helper that avoids it (`_proven_on_every_exit()`).
-
-8. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
+9. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
 
 If the scanner sees a check it does not understand, it still reports the finding, but with medium confidence
@@ -122,9 +132,12 @@ They pull against each other. Report everything and recall is perfect but precis
 To tell them apart, ask what went wrong. Reported something that is not real? Precision. Stayed silent about
 something real? Recall.
 
-Be upfront that 6 of 6 on both comes from servers written alongside the scanner. That shows it does what
+Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
+The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
+
+Be upfront that 7 of 7 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
-[REAL_WORLD_TEST.md](REAL_WORLD_TEST.md): it first found 0 of 5 known bugs, and now finds 1 of 5.
+[REAL_WORLD_TEST.md](REAL_WORLD_TEST.md): it first found 0 of 5 known bugs, and now finds 2 of 5.
 
 Once you have used a set of servers to decide what to fix, a better score on *those* servers proves less. It is like
 being tested on questions you have already seen. An honest new score needs new servers.
@@ -141,8 +154,10 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 6. Why does the scanner list `01_shell_command/fixed.py` as a capability and not a vulnerability?
 7. How does the scanner catch pair 04's vulnerable server without flagging the fixed one?
 8. In pair 05, both helpers contain the same check. Why does only one of them protect the tool?
-9. Why did admitting blind spots come before finding more bugs?
-10. Someone says "100% precision, impressive". What is the honest reply?
+9. In `store.load(name)`, what does the scanner need to know first, and what does it do when it cannot tell?
+10. Why did admitting blind spots come before finding more bugs?
+11. A file manager tool can open any file on the computer. Bug, false alarm, or something else?
+12. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

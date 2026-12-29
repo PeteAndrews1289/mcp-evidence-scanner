@@ -1,4 +1,4 @@
-"""Load all of a server's Python files, and find functions by name even when they are in another file."""
+"""Load all of a server's Python files, and find things by name even when they are in another file."""
 
 import ast
 import tokenize
@@ -9,7 +9,7 @@ FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 SKIP_FOLDERS = {".venv", "venv", "node_modules", ".git", "__pycache__", "site-packages"}
 
 
-@dataclass
+@dataclass(eq=False)
 class Module:
     """One Python file, parsed but never run."""
 
@@ -20,6 +20,8 @@ class Module:
     aliases: dict[str, str]  # what each imported name really is, e.g. {"sp": "subprocess"}
     constants: dict[str, str]  # top-level strings, e.g. {"API": "https://api.example.com"}
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]  # top-level functions
+    classes: dict[str, ast.ClassDef]  # top-level classes
+    instances: dict[str, ast.Call]  # top-level objects, e.g. {"store": the call NoteStore()}
 
 
 class Project:
@@ -59,22 +61,35 @@ class Project:
         matches = [module for key, module in self.modules.items() if key.endswith("." + name)]
         return matches[0] if len(matches) == 1 else None
 
-    def find_function(self, full_name: str):
-        """Turn "notes.store.load" into (module, function), or None if it is not in this project."""
+    def find(self, dotted: str, kind: str):
+        """Turn "notes.store.load" into (module, function), or None if it is not in this project.
+
+        `kind` says what to look for: "functions", "classes" or "instances".
+        """
         seen = set()
-        while full_name not in seen:
-            seen.add(full_name)
-            module_name, _, name = full_name.rpartition(".")
+        while dotted not in seen:
+            seen.add(dotted)
+            module_name, _, name = dotted.rpartition(".")
             module = self.find_module(module_name) if module_name else None
             if module is None:
                 return None
-            if name in module.functions:
-                return module, module.functions[name]
+            if name in getattr(module, kind):
+                return module, getattr(module, kind)[name]
             # The module may only pass the name along: "from .store import load" in __init__.py.
             if name not in module.aliases:
                 return None
-            full_name = module.aliases[name]
+            dotted = module.aliases[name]
         return None
+
+
+def full_name(node, aliases):
+    """Turn `sp.run` into "subprocess.run", following imports."""
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, node.id)
+    if isinstance(node, ast.Attribute):
+        base = full_name(node.value, aliases)
+        return f"{base}.{node.attr}" if base else None
+    return None
 
 
 def _parse(path, source):
@@ -85,8 +100,17 @@ def _parse(path, source):
         parts.pop()
     package = parts if is_package else parts[:-1]
     functions = {node.name: node for node in tree.body if isinstance(node, FUNCTION)}
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+    instances = {
+        target.id: node.value
+        for node in tree.body
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call)
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    }
     aliases, constants = _imports(tree, package), _string_constants(tree)
-    return Module(path, ".".join(parts), source.splitlines(), tree, aliases, constants, functions)
+    lines = source.splitlines()
+    return Module(path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances)
 
 
 def _imports(tree, package):

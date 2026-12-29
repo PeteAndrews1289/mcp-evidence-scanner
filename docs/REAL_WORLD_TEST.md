@@ -113,3 +113,47 @@ we have not looked at.
   description says so. The scanner cannot tell intended access from a mistake.
 - `meta-ads-mcp` 1.0.115, three lines: the bug is fixed there, but by a check on the web address that the scanner does
   not understand. It gives medium confidence both before and after the fix, so it cannot tell the two apart.
+
+## Third run
+
+Run on 2026-12-29, on the same servers. One change: input is followed into class methods.
+
+| | First run | Second run | Third run |
+|---|---|---|---|
+| Known bugs found (part B) | 0 of 5 | 1 of 5 | **2 of 5** (adds `mcp-atlassian`) |
+
+It found the `mcp-atlassian` bug by working out that `confluence_fetcher` is a `ConfluenceFetcher`, then following the
+path through two of its methods to the `open()` call.
+
+### Every finding, judged by hand
+
+Findings are counted once per line of code, across all 15 packages. We judged them by reading the code, not by
+attacking the servers.
+
+| Verdict | Lines | Where |
+|---|---|---|
+| Real mistake | 4 | The known bugs in `mcp-atlassian` 0.21.1 (1) and `meta-ads-mcp` 1.0.113 (3) |
+| Real access, but intended | 10 | `windows-mcp`, whose tools are meant to reach any file |
+| False alarm | 26 | `jupyter-mcp-server` (17), `duckduckgo-mcp-server` (2), and the fixed versions and false alarms from before (7) |
+| Under review | 2 | |
+
+The second run called the `windows-mcp` lines false alarms. That was wrong. The risk is real, so they now have their
+own row. The scanner itself still cannot tell them apart from mistakes.
+
+### Why there are so many new false alarms
+
+- **A helper returns the checked path (16 lines).** `jupyter-mcp-server` does
+  `path = absolutize_under_root(app, path)`, which refuses any path outside its folder. The scanner does not
+  understand checks that are returned, and gave most of these high confidence. `mcp-atlassian` 0.22.0 has the same
+  problem in 2 lines.
+- **A check the scanner does not understand (2 lines).** `duckduckgo-mcp-server` checks the address before every
+  request, including redirects.
+- **The wrong part of the address (1 line).** Input was in the path of the address, but the host came from settings.
+
+### What this tells us
+
+Following methods found one more known bug and added 18 false alarms in popular servers. Understanding returned checks
+would remove most of them, so that matters more now than finding extra ways to reach code.
+
+`mcp-kubernetes-server` and `code-graph-rag` are still hidden by how they register tools, and `excel-mcp-server` by
+`load_workbook()`, which the scanner does not know opens a file.
