@@ -14,7 +14,8 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 
 from .classes import MIXED, Classes
-from .project import FUNCTION, Project, full_name, leading_text
+from .project import Project, full_name, leading_text
+from .tools import BlindSpot, ToolFinder
 
 SHELL, FILE, URL = "shell-command", "file-path", "url-fetch"
 
@@ -76,15 +77,6 @@ class Report:
     steps: list[str] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
-class BlindSpot:
-    """Something the scanner noticed but could not check."""
-
-    file: str
-    line: int
-    code: str
-
-
 @dataclass
 class ScanResult:
     tools: int = 0
@@ -98,17 +90,39 @@ class ScanResult:
 
 
 def scan_project(project: Project) -> ScanResult:
-    result, unknown_calls, classes = ScanResult(), set(), Classes(project)
+    result, classes = ScanResult(), Classes(project)
+    finder, seen, unknown_calls = ToolFinder(classes), set(), set()
+
+    def scan(tool):
+        key = (tool.module.name, tool.function.lineno)
+        if key in seen:
+            return None
+        seen.add(key)
+        walk = _ToolScan(classes, tool)
+        walk.run()
+        result.reports.extend(walk.reports)
+        unknown_calls.update(walk.unknown_calls)
+        return walk
+
+    handlers = []
     for module in project.modules.values():
-        result.unknown_tools += _unknown_tools(module)
-        for node in ast.walk(module.tree):
-            if isinstance(node, FUNCTION) and _is_tool(node):
+        tools, unknown = finder.find(module)
+        result.unknown_tools += unknown
+        for tool in tools:
+            walk = scan(tool)
+            if walk and tool.handles_all:
+                handlers.append(walk)
+            elif walk:
                 result.tools += 1
-                scan = _ToolScan(classes, module, node)
-                scan.run()
-                result.reports += scan.reports
-                unknown_calls |= scan.unknown_calls
-    result.reports.sort(key=lambda report: (report.file, report.line))
+
+    # A handler that looks up which function to run: find the functions it could be choosing from.
+    listed = 0
+    if any(walk.looks_up_functions for walk in handlers):
+        for module in project.modules.values():
+            listed += sum(scan(tool) is not None for tool in finder.tables(module))
+    result.tools += listed + sum(len(walk.names_seen) or (0 if listed else 1) for walk in handlers)
+
+    result.reports.sort(key=lambda report: (report.file, report.line, report.tool))
     result.unknown_calls = sorted(unknown_calls, key=lambda spot: (spot.file, spot.line, spot.code))
     return result
 
@@ -121,12 +135,16 @@ def scan_source(source: str) -> list[Report]:
 class _ToolScan:
     """Walks one tool. `state` maps variable names to Taint; a missing name is untainted."""
 
-    def __init__(self, classes, module, tool):
+    def __init__(self, classes, tool):
         self.classes, self.tool = classes, tool
-        self.home = module  # the file the tool is in
+        self.name = tool.name  # changes inside `if name == "read_note":` in a handler for every tool
+        self.names_seen = set()
+        self.looks_up_functions = False  # it runs a function that it picked at runtime
+        self.home = module = tool.module  # the file the tool is in
         self.module = module  # the file being walked right now, which changes when we follow a helper
         self.aliases = dict(module.aliases)
-        self.types = classes.parameter_types(module, tool)  # the class of each variable, if known
+        # The class of each variable, if known.
+        self.types = tool.types | classes.parameter_types(module, tool.function, tool.owner)
         self.depth = 0
         self.followed = {}  # helper calls already walked, and what each one proved
         self.exits = []  # the state at each `return` in the function being walked
@@ -135,10 +153,16 @@ class _ToolScan:
         self.unknown_calls = set()
 
     def run(self):
-        args = self.tool.args
+        args = self.tool.function.args
         params = args.posonlyargs + args.args + args.kwonlyargs + [a for a in (args.vararg, args.kwarg) if a]
-        state = {p.arg: Taint(p.arg, ((self._where(p.lineno), p.arg),)) for p in params if not _is_safe_type(p.annotation)}
-        self._block(self.tool.body, state)
+        if self.tool.owner and params and params[0].arg in {"self", "cls"}:
+            params = params[1:]
+        if self.tool.skip_first:
+            params = params[1:]
+        if self.tool.checked_types:
+            params = [p for p in params if not _is_safe_type(p.annotation)]
+        state = {p.arg: Taint(p.arg, ((self._where(p.lineno), p.arg),)) for p in params}
+        self._block(self.tool.function.body, state)
 
     def _where(self, line, module=None):
         module = module or self.module
@@ -181,7 +205,11 @@ class _ToolScan:
 
         if isinstance(stmt, ast.Match):
             self._check_calls(stmt.subject, state)
-            return reduce(_merge, [self._block(case.body, state) for case in stmt.cases], state)
+            ends = []
+            for case in stmt.cases:
+                value = getattr(case.pattern, "value", None)
+                ends.append(self._block_for(self._tool_name(stmt.subject, value, state), case.body, state))
+            return reduce(_merge, ends, state)
 
         if isinstance(stmt, (ast.Try, ast.TryStar)):
             after = self._block(stmt.body, state)
@@ -193,7 +221,7 @@ class _ToolScan:
             return finished if after is not None else None
 
         self._check_calls(stmt, state)
-        proven = self._proven_by_helper(stmt, state)
+        proven = self._proven_by_helper(stmt, state) | self._proven_by_relative_to(stmt, state)
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 self._assign(target, stmt.value, state)
@@ -213,7 +241,10 @@ class _ToolScan:
 
     def _if(self, stmt, state):
         self._check_calls(stmt.test, state)
-        then = self._block(stmt.body, self._learn(stmt.test, True, state))
+        test = stmt.test
+        is_equal = isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+        name = self._tool_name(test.left, test.comparators[0], state) if is_equal else None
+        then = self._block_for(name, stmt.body, self._learn(test, True, state))
         other = self._block(stmt.orelse, self._learn(stmt.test, False, state))
         after = _merge(then, other)
         if after is not None and (then is None or other is None):
@@ -222,6 +253,25 @@ class _ToolScan:
             for name, taint in after.items():
                 if taint.param in checked and taint.checked_at is None:
                     after[name] = replace(taint, checked_at=self._where(stmt.lineno))
+        return after
+
+    def _tool_name(self, variable, value, state):
+        """In a handler for every tool, `name == "read_note"` tells us which tool the next lines belong to."""
+        if not self.tool.handles_all or self.name != self.tool.name:
+            return None
+        variable_name = getattr(variable, "attr", None) or getattr(variable, "id", None)
+        if variable_name not in {"name", "tool_name", "tool"} or not self._taint(variable, state):
+            return None
+        return value.value if isinstance(value, ast.Constant) else getattr(value, "attr", None)
+
+    def _block_for(self, name, statements, state):
+        """Walk a block that belongs to one named tool (or to no particular tool, if name is None)."""
+        if not name:
+            return self._block(statements, state)
+        before, self.name = self.name, str(name)
+        self.names_seen.add(self.name)
+        after = self._block(statements, state)
+        self.name = before
         return after
 
     # --- Safety checks: what does an `if` prove about a variable?
@@ -356,6 +406,8 @@ class _ToolScan:
             return
         if any(name.startswith(module + ".") for module in HARMLESS_MODULES):
             return
+        if isinstance(call.func, (ast.Subscript, ast.Call)) or getattr(call.func, "id", None) in self.types:
+            self.looks_up_functions = True
         self.unknown_calls.add(BlindSpot(self.module.path, call.lineno, f"{ast.unparse(call.func)}()"))
 
     # --- Helpers: carry the taint from the call into the function being called
@@ -374,7 +426,7 @@ class _ToolScan:
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset((name, t.param, t.safe_for, t.resolved, t.checked_at) for name, t in inside.items())
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
-        key = (module.name, helper.lineno, facts, classes)
+        key = (self.name, module.name, helper.lineno, facts, classes)
         if key not in self.followed:
             self.followed[key] = {}, None  # a recursive call finds this, and so proves nothing
             caller = self.module, self.aliases, self.types, self.exits, self.returned
@@ -416,12 +468,24 @@ class _ToolScan:
             if param and param.arg in proven and isinstance(value, ast.Name) and value.id in state
         }
 
+    def _proven_by_relative_to(self, stmt, state):
+        """`path.relative_to(folder)` raises an error if the path is outside, so carrying on proves it is inside."""
+        call = stmt.value if isinstance(stmt, (ast.Expr, ast.Assign)) else None
+        if not (isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "relative_to"):
+            return {}
+        name = getattr(call.func.value, "id", None)
+        taint = state.get(name)
+        # With walk_up=True it does not raise. A folder that the caller chose proves nothing.
+        if not taint or not taint.resolved or call.keywords or any(self._taint(a, state) for a in call.args):
+            return {}
+        return {name: (taint, taint.safe_for | {FILE}, taint.checked_at)}
+
     def _arguments(self, target, call, state):
         """Return the helper's starting point: which parameters hold tool input, and their classes."""
         module, helper, owner = target.module, target.function, target.owner
         label = f"{owner.node.name}.{helper.name}" if owner else helper.name
         inside, types = {}, self.classes.parameter_types(module, helper, owner)
-        for param, value in _pair_arguments(target, call):
+        for param, value in _pair_arguments(target, call) + _unpacked_arguments(target, call):
             if param and param.arg != "self":
                 types[param.arg] = self._type(value) or types.get(param.arg)
             taint = self._taint(value, state)
@@ -455,7 +519,7 @@ class _ToolScan:
         place = (self.module.path, call.lineno, self.module.lines[call.lineno - 1].strip())
         if taint is None or rule in taint.safe_for:
             self.reports.append(
-                Report("capability", rule, self.tool.name, *place, f"This tool {CAPABILITY[rule]}.")
+                Report("capability", rule, self.name, *place, f"This tool {CAPABILITY[rule]}.")
             )
             return
         why, confidence = WHY[rule], "high"
@@ -465,7 +529,7 @@ class _ToolScan:
         steps = [f"{name} ({where})" for where, name in taint.steps]
         steps[0] = f"tool input {steps[0]}"
         steps.append(f"{ast.unparse(call.func)}() ({self._where(call.lineno)})")
-        self.reports.append(Report("vulnerability", rule, self.tool.name, *place, why, confidence, steps))
+        self.reports.append(Report("vulnerability", rule, self.name, *place, why, confidence, steps))
 
     def _full_name(self, node):
         return full_name(node, self.aliases)
@@ -508,6 +572,21 @@ def _pair_arguments(target, call):
     named = {p.arg: p for p in positional + args.kwonlyargs}
     pairs = [(positional[i] if i < len(positional) else args.vararg, v) for i, v in enumerate(call.args)]
     return first + pairs + [(named.get(k.arg, args.kwarg), k.value) for k in call.keywords]
+
+
+def _unpacked_arguments(target, call):
+    """In helper(*items, **options) we cannot see what goes where, so it could be any remaining parameter."""
+    args = target.function.args
+    positional = (args.posonlyargs + args.args)[1 if target.fills_first else 0 :]
+    pairs = []
+    for i, value in enumerate(call.args):
+        if isinstance(value, ast.Starred):
+            pairs += [(param, value) for param in positional[i:] + [args.vararg]]
+    given = {k.arg for k in call.keywords} | {p.arg for p in positional[: len(call.args)]}
+    for keyword in call.keywords:
+        if keyword.arg is None:
+            pairs += [(p, keyword.value) for p in positional + args.kwonlyargs if p.arg not in given]
+    return pairs
 
 
 def _is_simple_call(target, awaited):
@@ -565,30 +644,6 @@ def _asks_for_shell(call):
     return any(
         k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in call.keywords
     )
-
-
-def _is_tool(function):
-    """True for @server.tool and @server.tool(...), whatever the server variable is called."""
-    decorators = [d.func if isinstance(d, ast.Call) else d for d in function.decorator_list]
-    return any(isinstance(d, ast.Attribute) and d.attr == "tool" for d in decorators)
-
-
-def _unknown_tools(module):
-    """Find tools registered in ways we do not understand yet, so we can say we skipped them."""
-    spots = []
-    for node in ast.walk(module.tree):
-        if isinstance(node, FUNCTION):  # the SDK's low-level server: one handler for every tool
-            decorators = [d.func if isinstance(d, ast.Call) else d for d in node.decorator_list]
-            found = any(getattr(d, "attr", "") == "call_tool" for d in decorators)
-        elif isinstance(node, ast.Call):  # server.add_tool(function) or server.tool()(function)
-            inner = node.func.func if isinstance(node.func, ast.Call) else None
-            found = getattr(node.func, "attr", "") == "add_tool" or getattr(inner, "attr", "") == "tool"
-        else:
-            found = False
-        if found:
-            code = f"call_tool handler {node.name}" if isinstance(node, FUNCTION) else ast.unparse(node)[:80]
-            spots.append(BlindSpot(module.path, node.lineno, code))
-    return spots
 
 
 def _is_safe_type(annotation):

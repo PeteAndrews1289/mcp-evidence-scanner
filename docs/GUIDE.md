@@ -106,13 +106,23 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **The part people miss:** the name `checked_path` and the correct check inside it both look reassuring. What
   matters is whether *every* `return` comes after the check.
 
+### 09: One handler for every tool
+
+- **Bug:** the same as 02, but nothing is marked `@server.tool()`. The server uses the SDK's low-level `Server`, where
+  one function receives every call and looks up what to run: `HANDLERS[params.name](**params.arguments)`.
+- **Attack:** the same as 02.
+- **Fix:** `path.relative_to(NOTES_DIR)` raises an error if the path is outside the folder.
+- **The part people miss:** a scanner that only looks for `@server.tool()` finds no tools here, so it has nothing to
+  check. Without blind spots, that would have looked like a clean result.
+
 ## 5. How the scanner works
 
-`src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/classes.py` works out what each object is, and
-`src/mcp_evidence/scanner.py` does the analysis. The technique is called **taint tracking**.
+`src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/tools.py` finds the tools,
+`src/mcp_evidence/classes.py` works out what each object is, and `src/mcp_evidence/scanner.py` does the analysis. The technique is called **taint tracking**.
 
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
-2. **Find the tools.** Look for functions decorated with `@something.tool()`.
+2. **Find the tools.** Look for functions decorated with `@something.tool()`, and for the other ways to register one.
+   For a handler that runs every tool, `if name == "read_note"` or a lookup table shows which tool is which.
 3. **Mark the inputs as tainted.** Types such as `int` are skipped, because the MCP SDK rejects anything else.
 4. **Follow the taint.** In `command = f"git log {branch}"`, `branch` is tainted, so `command` is too.
 5. **Look for sinks.** A sink is a dangerous call. Tainted value plus sink equals a finding.
@@ -145,9 +155,9 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 8 of 8 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 9 of 9 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
-[REAL_WORLD_TEST.md](REAL_WORLD_TEST.md): it first found 0 of 5 known bugs, and now finds 2 of 5.
+[REAL_WORLD_TEST.md](REAL_WORLD_TEST.md): it first found 0 of 5 known bugs, and now finds 4 of 5.
 
 Once you have used a set of servers to decide what to fix, a better score on *those* servers proves less. It is like
 being tested on questions you have already seen. An honest new score needs new servers.
@@ -168,7 +178,8 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 10. Why did admitting blind spots come before finding more bugs?
 11. A file manager tool can open any file on the computer. Bug, false alarm, or something else?
 12. In pair 08 the check is written correctly. Why is the server still vulnerable?
-13. Someone says "100% precision, impressive". What is the honest reply?
+13. In pair 09, why would a scanner that only knows `@server.tool()` report nothing?
+14. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

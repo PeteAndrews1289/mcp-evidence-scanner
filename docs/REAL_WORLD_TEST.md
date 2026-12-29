@@ -187,3 +187,33 @@ also have missed the bug in pair 08.
 
 While testing this we found that the scanner accepted a check against a folder or host list chosen by the caller. An
 attacker who picks the folder can pass that check, so it proves nothing. This is fixed, and has tests.
+
+## Fifth run
+
+Run on 2026-12-29, on the same servers. The scanner now recognises the other ways of registering tools, and
+understands `path.relative_to(folder)` as a check.
+
+| | Fourth run | Fifth run |
+|---|---|---|
+| Known bugs found | 2 of 5 | **4 of 5** (adds `mcp-kubernetes-server` and `code-graph-rag`) |
+| Packages where no tools were found | 5 of 15 | **0 of 15** |
+| False alarms | 24 | 36 |
+| False alarms given high confidence | 2 | 2 |
+
+For both new bugs, the scanner reports the vulnerable version and stays quiet about the same code in the fixed one.
+
+| Verdict | Lines | What changed |
+|---|---|---|
+| Real mistake | 6 | Adds the two new bugs |
+| Real access, but intended | 14 | Adds `mcp-kubernetes-server`'s copy tool, 2 lines in each version |
+| False alarm | 36 | Adds 12 in `arxiv-mcp-server` |
+| Under review | 2 | |
+
+The `arxiv-mcp-server` lines all use a paper ID that must match a strict pattern first. The check is in a helper that
+answers yes or no, `is_valid_arxiv_id(paper_id)`, which the scanner does not understand. All 12 have medium
+confidence.
+
+The last known bug is in `excel-mcp-server`. The scanner does not know that `load_workbook()` opens a file.
+
+**4 of 5 is not a fair recall score.** We read these five bugs, then built what was needed to find them. The next score
+has to come from servers we have not looked at.

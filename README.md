@@ -39,14 +39,14 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 8 of 8 | 14 of 38, with 2 more under review |
-| Recall (how many real bugs were found) | 8 of 8 | 2 of 5 |
+| Precision (how many findings were real) | 9 of 9 | 20 of 56, with 2 more under review |
+| Recall (how many real bugs were found) | 9 of 9 | 4 of 5 |
 
-10 of the 14 real findings are access the tool is *meant* to have, such as a file manager opening any file.
-Only 4 are mistakes. The real servers were also used to decide what to improve, so they flatter the scanner.
+14 of the 20 real findings are access the tool is *meant* to have, such as a file manager opening any file.
+Only 6 are mistakes. The real servers were also used to decide what to improve, so they flatter the scanner.
 
-**Do not rely on this scanner yet.** It works on the small servers written alongside it, but on real ones it
-misses most known bugs, and most of what it reports is a false alarm. It lists what it could not follow, so read
+**Do not rely on this scanner yet.** It works on the small servers written alongside it, but on real ones most of
+what it reports is a false alarm, and it has not been tried on servers we did not tune it on. It lists what it could not follow, so read
 that part of the output before trusting a result of zero. See [the real-world test](docs/REAL_WORLD_TEST.md) for what happened and why.
 
 ## The corpus
@@ -66,6 +66,7 @@ MCP client: the attack must work on the first and fail on the second.
 | `06_other_file` | Same as 02, but the file is opened by code in another file | Yes |
 | `07_class_method` | Same as 02, but the file is opened by a method of an object | Yes |
 | `08_returned_check` | A helper returns a checked path, but one way out skips the check | Yes |
+| `09_shared_handler` | Same as 02, but one handler runs every tool by looking it up in a table | Yes |
 
 ## Known limits
 
@@ -74,13 +75,16 @@ MCP client: the attack must work on the first and fail on the second.
   that exit can never happen in practice. This causes most of the false alarms on real servers.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
-- Only tools declared with `@server.tool()` are checked. `server.tool()(function)`, `add_tool()` and the SDK's
-  low-level `Server` are listed as blind spots.
+- Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, and the SDK's low-level `Server`.
+  If it cannot tell which function is being registered, it lists a blind spot. Resources and prompts can take input
+  too, but are not checked or listed.
+- It does not understand helpers that answer yes or no, such as `if not is_valid(paper_id): return`. These findings
+  get medium confidence.
 - The list of blind spots is not complete either. Calls assumed to be harmless are left out, and some code, such
   as functions defined inside other functions, is not tracked closely.
 - It cannot tell a tool that is *meant* to open any file from one that does so by mistake.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
-- It understands two safety checks: `resolve()` followed by `is_relative_to()`, and a host allowlist on the
+- It understands two safety checks: `resolve()` followed by `is_relative_to()` or `relative_to()`, and a host allowlist on the
   same parsed URL that is fetched. Other checks that can stop the tool lower the confidence to medium.
 - It does not check whether an allowed host can redirect somewhere else.
 

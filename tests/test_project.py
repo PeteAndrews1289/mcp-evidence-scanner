@@ -114,7 +114,7 @@ def test_harmless_calls_are_not_blind_spots(call):
     [
         "server.tool()(go)",
         "server.add_tool(go)",
-        "@server.call_tool()\nasync def handle(name, arguments): pass",
+        "server.add_tool(spec.handler)",
     ],
 )
 def test_unknown_ways_to_register_tools_are_blind_spots(source):

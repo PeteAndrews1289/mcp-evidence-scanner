@@ -55,7 +55,14 @@ def repo(tmp_path):
     return tmp_path
 
 
-FILE_CASES = ["02_file_path", "05_check_in_helper", "06_other_file", "07_class_method", "08_returned_check"]
+FILE_CASES = [
+    "02_file_path",
+    "05_check_in_helper",
+    "06_other_file",
+    "07_class_method",
+    "08_returned_check",
+    "09_shared_handler",
+]
 SHELL_CASES = [("01_shell_command", "git_log", "branch"), ("04_shell_via_helper", "show_commit", "commit")]
 
 
