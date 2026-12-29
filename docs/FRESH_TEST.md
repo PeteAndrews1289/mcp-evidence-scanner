@@ -186,3 +186,20 @@ run in another thread.
 - **One high-confidence finding is too few to say that high confidence can be trusted.** Most of the real mistakes are
   medium. Only a new set of servers can test this.
 - One person judged all of these lines by reading the code. Nobody has checked those judgements yet.
+
+### Grouping by cause
+
+The scanner now lists findings together when the dangerous value was put together in the same place. No finding was added, lost or
+given another confidence.
+
+| | Lines | Causes |
+|---|---|---|
+| These 13 packages | 118 | 79 |
+| The 15 packages from the [first test](REAL_WORLD_TEST.md) | 164 | 41 |
+| Real mistakes in these 13 packages | 12 | 7 |
+
+- We predicted about 150 causes in total. There are 120.
+- The first version had one group per version of `kicad-mcp-pro` that mixed lines under review with false alarms. In the false alarms the
+  input only picked the path, so low-confidence findings now get groups of their own. No group mixes verdicts any more, but we
+  changed the rule after seeing these packages. New ones will test it properly.
+- **This does not make the scanner more accurate.** It makes the same findings quicker to read.

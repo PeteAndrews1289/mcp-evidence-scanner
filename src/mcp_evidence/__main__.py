@@ -11,6 +11,7 @@ from .project import Project
 from .scanner import scan_project
 
 SHOW_AT_MOST = 10
+LONGEST_CAUSE = 80
 
 
 def read_target(target: Path) -> Project | None:
@@ -39,24 +40,24 @@ def scan_command(target: Path, log: Path | None = None) -> int:
         print(f"No decisions yet in {log}\n")
 
     result = scan_project(project)
-    counts, dismissed = Counter(), []
+    capabilities, open_findings, dismissed, notes = [], [], [], {}
     for finding in decisions.group(result.reports):
-        tools, example, place = finding.tools, finding.best, f"{finding.file}:{finding.line}"
-        named = f"tool {tools[0]}" + (f" and {len(tools) - 1} more" if len(tools) > 1 else "")
         if finding.kind == "capability":
-            print(f"capability {finding.rule} in {named}, {place}: {example.why}")
+            capabilities.append(finding)
             continue
         decision, holds = decisions.look_up(known, finding, project)
         if holds and decision["verdict"] != "real":
             dismissed.append((finding, decision))
             continue
-        counts[example.confidence] += 1
-        print(f"VULNERABLE {finding.rule} in {named} (confidence: {example.confidence})")
-        print(f"  {place}: {example.code}")
-        print(f"  path: {' -> '.join(example.steps)}")
-        print(f"  why:  {example.why}")
+        open_findings.append(finding)
         if decision:
-            print(f"  {'you said' if holds else 'LOOK AGAIN, the code has changed since you said'}: {describe(decision)}")
+            said = "you said" if holds else "LOOK AGAIN, the code has changed since you said"
+            notes[id(finding)] = f"{said}: {describe(decision)}"
+    causes = decisions.by_cause(open_findings)
+    for findings in causes:
+        print_cause(findings, notes)
+    for finding in capabilities:
+        print(f"capability {finding.rule} in {name_tools(finding)}, {finding.file}:{finding.line}: {finding.best.why}")
     for finding, decision in dismissed:
         level = finding.best.confidence
         print(f"dismissed {finding.rule} in {finding.file}:{finding.line} (confidence: {level}): {describe(decision)}")
@@ -64,16 +65,47 @@ def scan_command(target: Path, log: Path | None = None) -> int:
         print(f"NOT SCANNED {path}: {error}")
 
     files = len(project.modules) + len(project.unreadable)
-    vulnerabilities = counts.total()
+    counts = Counter(finding.best.confidence for finding in open_findings)
+    vulnerabilities = len(open_findings)
     split = ", ".join(f"{counts[level]} {level}" for level in decisions.CONFIDENCE if counts[level])
     print(
         f"\nFiles: {files}. Tools found: {result.tools}. Vulnerabilities: {vulnerabilities}{f' ({split})' if split else ''}."
+        + (f" Separate causes: {len(causes)}." if len(causes) < vulnerabilities else "")
         + (f" Dismissed by you: {len(dismissed)}." if dismissed else "")
     )
     print_blind_spots(result, len(project.unreadable))
     if project.unreadable:
         return 2
     return 1 if vulnerabilities else 3 if result.has_blind_spots else 0
+
+
+def print_cause(findings, notes):
+    """Explain the finding most likely to be real in full, then list every other line with the same cause."""
+    first, *others = findings
+    example = first.best
+    print(f"VULNERABLE {first.rule} in {name_tools(first)} (confidence: {example.confidence})")
+    print(f"  {first.file}:{first.line}: {example.code}")
+    print(f"  path: {' -> '.join(example.steps)}")
+    print(f"  why:  {example.why}")
+    if id(first) in notes:
+        print(f"  {notes[id(first)]}")
+    if not others:
+        return
+    places = []
+    for origin in sorted(first.origins):
+        name = origin.name if len(origin.name) <= LONGEST_CAUSE else origin.name[:LONGEST_CAUSE] + "..."
+        places.append(f"{name} ({origin.file}:{origin.line})")
+    more = f" and {len(places) - SHOW_AT_MOST} other places" if len(places) > SHOW_AT_MOST else ""
+    print(f"  same cause, {len(others)} more: the value comes from {', '.join(places[:SHOW_AT_MOST])}{more}")
+    for finding in others:
+        print(f"    {finding.file}:{finding.line} ({finding.best.confidence}, {name_tools(finding)}): {finding.best.code}")
+        if id(finding) in notes:
+            print(f"      {notes[id(finding)]}")
+
+
+def name_tools(finding):
+    tools = finding.tools
+    return f"tool {tools[0]}" + (f" and {len(tools) - 1} more" if len(tools) > 1 else "")
 
 
 def describe(decision):

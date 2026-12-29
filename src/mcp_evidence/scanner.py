@@ -12,6 +12,7 @@ import builtins
 import re
 from dataclasses import dataclass, field, replace
 from functools import reduce
+from typing import NamedTuple
 
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
 from .classes import MIXED, Classes
@@ -53,6 +54,15 @@ MAX_CALL_DEPTH = 40  # how many helpers deep we follow before admitting a blind 
 LOGGING_METHODS = {"debug", "info", "warning", "error", "exception", "critical"}
 
 
+class Origin(NamedTuple):
+    """Where a value was put together. Dangerous calls that use a value from the same place share a cause."""
+
+    file: str
+    line: int
+    name: str
+    entry: tuple[int, str] | None = None  # "whatever callers pass as this parameter", filled in by _resolve()
+
+
 @dataclass(frozen=True)
 class Taint:
     """What we know about a variable that holds tool input."""
@@ -65,6 +75,7 @@ class Taint:
     checked_at: str | None = None  # where we saw a check but could not interpret it
     unlikely_for: frozenset[str] = frozenset()  # rules where the input has some say, but probably not enough
     unlikely_why: str | None = None
+    origins: frozenset[Origin] = frozenset()  # more than one if, say, two branches each set it
 
 
 @dataclass
@@ -79,6 +90,7 @@ class Report:
     confidence: str = ""
     steps: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)  # every file we read to follow this tool's input
+    origins: frozenset[Origin] = frozenset()  # every place that puts together the value used here
 
 
 @dataclass
@@ -154,6 +166,8 @@ class _ToolScan:
         self.types = tool.types | classes.parameter_types(module, tool.function, tool.owner)
         self.depth = 0
         self.followed = {}  # helper calls already walked, and what each one proved
+        self.numbers = {}  # a short number for each of those calls
+        self.passed_in = {}  # {(helper call, parameter): the origins of every value passed in}
         self.exits = []  # the state at each `return` in the function being walked
         self.returned = []  # (the value, its taint) at each of those returns
         self.answers = []  # what a true answer and a false answer would prove at each of those returns
@@ -169,8 +183,29 @@ class _ToolScan:
             params = params[1:]
         if self.tool.checked_types:
             params = [p for p in params if not _is_safe_type(p.annotation)]
-        state = {p.arg: Taint(p.arg, ((self._where(p.lineno), p.arg),)) for p in params}
+        state = {
+            p.arg: Taint(
+                p.arg,
+                ((self._where(p.lineno), p.arg),),
+                origins=frozenset({Origin(self.module.path, p.lineno, f"tool input {p.arg}")}),
+            )
+            for p in params
+        }
         self._block(self.tool.function.body, state)
+        for report in self.reports:
+            report.origins = self._resolve(report.origins)
+
+    def _resolve(self, origins):
+        """Replace "whatever callers pass as this parameter" with where those values were put together."""
+        found, seen, waiting = set(), set(), list(origins)
+        while waiting:
+            origin = waiting.pop()
+            if not origin.entry:
+                found.add(origin)
+            elif origin.entry not in seen:  # a recursive helper leads back here
+                seen.add(origin.entry)
+                waiting += [o._replace(name=o.name + origin.name) for o in self.passed_in[origin.entry]]
+        return frozenset(found)
 
     def _where(self, line, module=None):
         module = module or self.module
@@ -239,7 +274,7 @@ class _ToolScan:
         elif isinstance(stmt, ast.AnnAssign) and stmt.value:
             self._assign(stmt.target, stmt.value, state)
         elif isinstance(stmt, ast.AugAssign):
-            self._assign(stmt.target, ast.BinOp(stmt.target, stmt.op, stmt.value), state)
+            self._assign(stmt.target, ast.copy_location(ast.BinOp(stmt.target, stmt.op, stmt.value), stmt), state)
         elif isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
             if isinstance(stmt, ast.Return):
                 self.exits.append(state)
@@ -306,7 +341,8 @@ class _ToolScan:
             if taint and isinstance(collection, ast.Name):
                 name = collection.id
                 step = (self._where(collection.lineno), name)
-                taint = replace(_no_longer_as_is(taint), steps=taint.steps + (step,), same_as=None)
+                origins = frozenset({Origin(self.module.path, collection.lineno, name)})
+                taint = replace(_no_longer_as_is(taint), steps=taint.steps + (step,), same_as=None, origins=origins)
                 state[name] = _riskier(state[name], taint) if name in state else taint
 
     def _if(self, stmt, state):
@@ -471,6 +507,40 @@ class _ToolScan:
     # --- Taint: does this expression contain tool input?
 
     def _taint(self, expr, state):
+        taint = self._facts(expr, state)
+        return replace(taint, origins=self._origins(expr, state)) if taint else None
+
+    def _origins(self, expr, state):
+        """Where the value of this expression was put together. Handing it on unchanged does not count."""
+        if isinstance(expr, ast.Await):
+            return self._origins(expr.value, state)
+        name = _dotted(expr)
+        while name:
+            if name in state:
+                return _piece(state[name].origins, _dotted(expr)[len(name) :])  # "" or, for request.path, ".path"
+            name = name.rpartition(".")[0]
+        here = frozenset({Origin(self.module.path, expr.lineno, ast.unparse(expr))})
+        if not isinstance(expr, ast.Call):
+            return here
+        expr = self._call_in_thread(expr)
+        sink, target = self._destination(expr, state)
+        if sink:
+            return here
+        if target:
+            if not target.function or target.function.name == "__init__":
+                return here  # a new object, which is not the same as any other object of that class
+            # get(arguments, "path") and get(arguments, "url") give different values, so keep them apart.
+            fixed = [ast.unparse(v) for v in expr.args + [k.value for k in expr.keywords] if isinstance(v, ast.Constant)]
+            label = f"{target.owner.node.name}.{target.function.name}" if target.owner else target.function.name
+            return frozenset({Origin(target.module.path, target.function.lineno, f"{label}({', '.join(fixed)})")})
+        name, method = self._full_name(expr.func), getattr(expr.func, "attr", None)
+        if name in SAME_PATH | {"os.path.realpath", "os.path.abspath", "os.path.expanduser"} and len(expr.args) == 1:
+            return self._origins(expr.args[0], state)
+        if method in {"resolve", "absolute", "expanduser"} and not expr.args:
+            return self._origins(expr.func.value, state)
+        return here
+
+    def _facts(self, expr, state):
         found = self._parts(expr, state)
         if not found:
             return None
@@ -592,6 +662,7 @@ class _ToolScan:
         same_as = self._stands_for(value, state)[0] if whole else None
         if taint and not whole:
             taint = _no_longer_as_is(taint)  # one piece of a safe path is not a safe path
+        names = [node for node in ast.walk(target) if isinstance(node, ast.Name)]
         for node in ast.walk(target):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 for name, other in state.items():
@@ -600,7 +671,10 @@ class _ToolScan:
                 self._forget(node.id, state)
                 if taint:
                     steps = taint.steps + ((self._where(node.lineno), node.id),)
-                    state[node.id] = replace(taint, steps=steps, same_as=same_as if same_as != node.id else None)
+                    # In `path, url = both`, these are different values.
+                    origins = taint.origins if node is target else _piece(taint.origins, f"[{names.index(node)}]")
+                    same_as_now = same_as if same_as != node.id else None
+                    state[node.id] = replace(taint, steps=steps, same_as=same_as_now, origins=origins)
                 known = self.types.get(node.id)
                 self.types[node.id] = new_type if known in (None, new_type) else MIXED
         # After `client = httpx.AsyncClient()`, treat client.get(...) like httpx.get(...).
@@ -697,6 +771,10 @@ class _ToolScan:
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
         key = (self.name, module.name, helper.lineno, helper.col_offset, facts, classes)
         self.files.add(module.path)
+        number = self.numbers.setdefault(key, len(self.numbers))
+        for name, taint in inside.items():
+            self.passed_in[number, name] = self.passed_in.get((number, name), frozenset()) | taint.origins
+            inside[name] = replace(taint, origins=frozenset({Origin(module.path, helper.lineno, "", (number, name))}))
         if key not in self.followed:
             self.followed[key] = {}, None, {}, True  # a recursive call finds this, and so proves nothing
             caller = self.module, self.aliases, self.types, self.exits, self.returned, self.answers
@@ -810,7 +888,8 @@ class _ToolScan:
         steps = [f"{name} ({where})" for where, name in taint.steps]
         steps[0] = f"tool input {steps[0]}"
         steps.append(f"{ast.unparse(call.func)}() ({self._where(call.lineno)})")
-        self.reports.append(Report("vulnerability", rule, self.name, *place, why, confidence, steps))
+        origins = frozenset().union(*(t.origins for t in taints))
+        self.reports.append(Report("vulnerability", rule, self.name, *place, why, confidence, steps, origins=origins))
 
     def _full_name(self, node):
         return full_name(node, self.aliases)
@@ -873,6 +952,10 @@ def _text_parts(expr):
     return [expr]
 
 
+def _piece(origins, piece):
+    return frozenset(origin._replace(name=origin.name + piece) for origin in origins)
+
+
 def _no_longer_as_is(taint):
     return replace(taint, safe_for=taint.safe_for - {AS_IS})
 
@@ -887,6 +970,7 @@ def _riskier(a, b):
         unlikely_why=base.unlikely_why or a.unlikely_why or b.unlikely_why,
         resolved=a.resolved and b.resolved,
         same_as=a.same_as if a.same_as == b.same_as else None,
+        origins=a.origins | b.origins,
     )
 
 

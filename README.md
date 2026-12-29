@@ -42,6 +42,14 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 | Medium | There is a check, but the scanner cannot tell whether it works |
 | Low | Input chooses the value, but does not seem to be part of it |
 
+### Findings that share a cause
+
+If a dangerous value is put together in one place and then used on 40 lines, you get one explanation followed by the other
+39 lines. Every line is still shown and counted, with its own confidence. "Separate causes" in the summary is the number of groups.
+
+Treat a group as a place to start, not a verdict. Fix the cause, then scan again. `decide` still covers one line at a time,
+because a reason that is right for one line can be wrong for the next.
+
 ### Remembering what you decided
 
 ```powershell
@@ -104,7 +112,8 @@ MCP client: the attack must work on the first and fail on the second.
   shown and not hidden. The scanner does not check who can add to the list. The same goes for input that comes after
   a host chosen elsewhere, as in `f"{BASE_URL}/notes/{name}"`.
 - A function stored in an object is followed only if every place that could set it agrees on the same one.
-- **One mistake can give many findings.** If one function chooses the path for 40 tools, every line that opens it is listed.
+- **Grouping by cause is a judgement too.** Lines are grouped by where their value was put together. One group can still need
+  several fixes, and one mistake can be split over several groups. The group names the place, so you can check it.
 - **It only knows the dangerous calls listed in `sinks.py`.** Others that receive tool input are listed as blind spots.
 - A decision is not reopened by a change in a file that the input never passed through, such as a settings file.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the

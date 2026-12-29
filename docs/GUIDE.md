@@ -181,13 +181,29 @@ If the scanner sees a check it does not understand, it still reports the finding
 and the line number of the check. It would rather say "look here" than guess. Every downgrade comes with its reason, so
 a person can disagree with it.
 
+### Grouping by cause
+
+One bad function can put 41 findings on the screen, which hides everything else. So the scanner remembers an *origin* for every
+value: the place where it was last put together. In `path = NOTES / name`, that is this line. After `path = find_path(name)`,
+it is `find_path()`. Handing the value on, or calling `path.resolve()`, does not change it. Findings with the same origins are listed together.
+
+- **Why not group by "goes through the same function"?** Two unrelated bugs can both use a small helper such as `clean(name)`. If
+  each then builds its own path, they need two fixes. The origin is where the path is built, so they stay apart.
+- **What if a value can come from two places?** Then it has two origins, and only lines with exactly the same two are grouped.
+- **Input that only picks a value gets its own group.** We learned this from a real package, where the first version put likely
+  bugs and false alarms in one group because both used the same helper.
+- **Grouping never hides a line.** Each one is listed and counted with its own confidence, and you decide about each one separately.
+
+This is what security teams call *root cause analysis*: 41 symptoms, one thing to fix.
+
 ### Remembering decisions
 
 A tool that shows the same dismissed alarm every time trains you to stop reading. So `decide` records a verdict and a
 reason. The danger is the opposite mistake: a dismissed finding that later becomes a real bug. Four rules guard against that:
 
 1. **The decision is tied to the code.** The log stores a *fingerprint* (a hash) of every file the input passed through. Edit
-   one, and the fingerprint no longer matches, so the finding comes back. A line number alone would miss a removed check.
+   one, and the fingerprint no longer matches, so the finding comes back. A line number alone is not enough. If the check
+   was in another file, or further down, deleting it leaves the dismissed line on the same number, and the new bug stays dismissed.
 2. **Dismissed is not hidden.** It is still listed, with the reason.
 3. **A reason is required,** and nothing is ever removed from the log. That makes it possible to check the judgements later.
 4. **The server under test has no say.** The scanner never picks up a decisions file by itself.
@@ -246,6 +262,7 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 20. You dismiss a finding, and later someone deletes the check it relied on. How does the scanner notice?
 21. Why does the scanner not look for a decisions file inside the server's folder?
 22. Someone says "100% precision, impressive". What is the honest reply?
+23. Two findings both pass through `clean(name)`. Why does that not prove they have the same cause?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

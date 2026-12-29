@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from .scanner import Report
+from .scanner import Origin, Report
 
 CONFIDENCE = ["high", "medium", "low"]
 VERDICTS = {
@@ -46,6 +46,11 @@ class Finding:
     def tools(self):
         return sorted({report.tool for report in self.reports})
 
+    @property
+    def origins(self) -> frozenset[Origin]:
+        """Every place that puts together the value used here, over all the tools that reach this line."""
+        return frozenset().union(*(report.origins for report in self.reports))
+
     def fingerprint(self, project):
         """Changes when any file that the input passed through changes, or when other tools reach this line."""
         used = {path for report in self.reports for path in report.files}
@@ -61,6 +66,19 @@ def group(reports) -> list[Finding]:
     findings = [Finding(*key, reports) for key, reports in found.items()]
     last = len(CONFIDENCE)
     return sorted(findings, key=lambda f: CONFIDENCE.index(f.best.confidence) if f.kind == "vulnerability" else last)
+
+
+def by_cause(findings) -> list[list[Finding]]:
+    """Put findings together if the same kind of value, from exactly the same places, reaches all of them.
+
+    This only changes how findings are listed. Each keeps its own confidence, and is counted and decided on its own.
+    """
+    causes = {}
+    for finding in findings:
+        # Low means the input only picks a value. That is a different problem from input that becomes part of it.
+        only_picks = finding.best.confidence == "low"
+        causes.setdefault((finding.rule, finding.origins, only_picks), []).append(finding)
+    return list(causes.values())
 
 
 def read(path: Path) -> list[dict]:
