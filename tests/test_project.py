@@ -93,10 +93,10 @@ def test_evidence_names_the_other_file():
 
 @pytest.mark.parametrize(
     "call",
-    ["service.run(x)", "client.get(x)", "load_workbook(x)", "eval(x)", "shutil.copy(x, 'b')", "Thing(path=x)"],
+    ["service.run(x)", "client.get(x)", "load_model(x)", "eval(x)", "shutil.chown(x, 'b')", "Thing(path=x)"],
 )
 def test_input_we_cannot_follow_is_a_blind_spot(call):
-    result = scan({"server.py": tool(f"return {call}", "import shutil\nfrom openpyxl import load_workbook")})
+    result = scan({"server.py": tool(f"return {call}", "import shutil\nfrom models import load_model")})
     assert [spot.code for spot in result.unknown_calls] == [call.split("(")[0] + "()"]
 
 

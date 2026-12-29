@@ -16,9 +16,12 @@ from functools import reduce
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
 from .classes import MIXED, Classes
 from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, leading_text
+from .sinks import (
+    ALWAYS_SHELL, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS, MEMORY_FILES,
+    NEVER_RETURNS, OPENS_FILE, PATH_METHODS, RUNS_IN_THREAD, SHELL, SHELL_IF_ASKED, URL,
+)
 from .tools import BlindSpot, ToolFinder
 
-SHELL, FILE, URL = "shell-command", "file-path", "url-fetch"
 # A weaker fact than FILE: this exact text is a safe path, but joining it to another folder may not be.
 AS_IS = "file-path, used exactly as it is"
 
@@ -28,14 +31,6 @@ WHY = {
     URL: "Input chooses the host, so it can reach internal services this machine can see.",
 }
 CAPABILITY = {SHELL: "runs programs", FILE: "accesses files", URL: "makes web requests"}
-
-ALWAYS_SHELL = {"os.system", "os.popen", "subprocess.getoutput", "asyncio.create_subprocess_shell"}
-SHELL_IF_ASKED = {f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output", "Popen")}
-FILE_FUNCTIONS = {"open", "os.remove", "os.unlink", "shutil.rmtree"}
-FILE_METHODS = {"open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink"}
-HTTP_LIBRARIES = {"requests", "httpx", "httpx2", "aiohttp"}
-HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head"}
-HTTP_CLIENTS = {"Client", "AsyncClient", "Session", "ClientSession"}
 
 # The MCP SDK validates arguments against these types, so they cannot carry an attack string.
 # Context is supplied by the SDK, not by the caller.
@@ -68,8 +63,8 @@ class Taint:
     resolved: bool = False  # Path.resolve() or os.path.realpath() was called, so ".." is gone
     same_as: str | None = None  # another variable that leads to the same file, as in `real = path.resolve()`
     checked_at: str | None = None  # where we saw a check but could not interpret it
-    picks_for: frozenset[str] = frozenset()  # rules where the input only chose this value, and is not part of it
-    picked_at: str | None = None
+    unlikely_for: frozenset[str] = frozenset()  # rules where the input has some say, but probably not enough
+    unlikely_why: str | None = None
 
 
 @dataclass
@@ -83,6 +78,7 @@ class Report:
     why: str
     confidence: str = ""
     steps: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)  # every file we read to follow this tool's input
 
 
 @dataclass
@@ -108,6 +104,8 @@ def scan_project(project: Project) -> ScanResult:
         seen.add(key)
         walk = _ToolScan(classes, tool)
         walk.run()
+        for report in walk.reports:
+            report.files = sorted(walk.files)
         result.reports.extend(walk.reports)
         unknown_calls.update(walk.unknown_calls)
         return walk
@@ -150,6 +148,7 @@ class _ToolScan:
         self.looks_up_functions = False  # it runs a function that it picked at runtime
         self.home = module = tool.module  # the file the tool is in
         self.module = module  # the file being walked right now, which changes when we follow a helper
+        self.files = {module.path}
         self.aliases = dict(module.aliases)
         # The class of each variable, if known.
         self.types = tool.types | classes.parameter_types(module, tool.function, tool.owner)
@@ -231,6 +230,8 @@ class _ToolScan:
 
         self._check_calls(stmt, state)
         self._add_to_collections(stmt, state)
+        if self._never_returns(stmt, state):
+            return None
         proven = self._proven_by_helper(stmt, state) | self._proven_by_relative_to(stmt, state)
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
@@ -250,7 +251,31 @@ class _ToolScan:
                 state[name] = replace(before, checked_at=checked_at)
                 for rule in safe_for:
                     _mark_safe(state, name, rule)
+        call = getattr(stmt, "value", None)
+        if isinstance(call, ast.Call) and getattr(call.func, "attr", None) == "relative_to":
+            self._note_check(call.func.value, stmt.lineno, state)  # it can stop the tool, whether or not we trust it
         return state
+
+    def _never_returns(self, stmt, state):
+        """True for `fail("bad path")` if fail() always raises an error."""
+        value = stmt.value if isinstance(stmt, ast.Expr) else None
+        call, awaited = (value.value, True) if isinstance(value, ast.Await) else (value, False)
+        if not isinstance(call, ast.Call):
+            return False
+        sink, target = self._destination(call, state)
+        if sink or not target:
+            return not sink and self._full_name(call.func) in NEVER_RETURNS
+        if not _is_simple_call(target, awaited) or _is_generator(target.function):
+            return False
+        _, (_, _, _, returns) = self._follow(target, call, state)
+        return not returns
+
+    def _note_check(self, tested, line, state):
+        """Remember a check that can stop the tool, as evidence for whoever reads the report."""
+        checked = {state[name].param for name in _names(tested) if name in state}
+        for name, taint in state.items():
+            if taint.param in checked and taint.checked_at is None:
+                state[name] = replace(taint, checked_at=self._where(line))
 
     def _forget(self, name, state):
         """`name` is being replaced, so what we knew about `name` and `name.anything` is out of date."""
@@ -293,11 +318,12 @@ class _ToolScan:
         other = self._block(stmt.orelse, self._learn(stmt.test, False, state))
         after = _merge(then, other)
         if after is not None and (then is None or other is None):
-            # This `if` can stop the tool, so it may be a safety check. Remember it as evidence.
-            checked = {state[name].param for name in _names(stmt.test) if name in state}
-            for name, taint in after.items():
-                if taint.param in checked and taint.checked_at is None:
-                    after[name] = replace(taint, checked_at=self._where(stmt.lineno))
+            # This `if` can stop the tool, so it may be a safety check.
+            after = dict(after)
+            for name in _names(stmt.test):
+                if name in state and name not in after:
+                    after[name] = state[name]
+            self._note_check(stmt.test, stmt.lineno, after)
         return after
 
     def _tool_name(self, variable, value, state):
@@ -372,7 +398,12 @@ class _ToolScan:
         name = self._full_name(expr)
         if name is None or getattr(expr, "id", None) in self.types:  # a local variable, not the one in the file
             return False
-        return name in self.module.fixed_lists or self.classes.project.find(name, "fixed_lists") is not None
+        if name in self.module.fixed_lists:
+            return True
+        found = self.classes.project.find(name, "fixed_lists")
+        if found:
+            self.files.add(found[0].path)
+        return found is not None
 
     def _proves_either_way(self, tests, outcome, state):
         """We know one of these was `outcome` but not which, so keep only what all of them would prove."""
@@ -417,7 +448,7 @@ class _ToolScan:
 
     def _proven_by_answer(self, target, call, outcome, state):
         """`if is_inside(path)`: what does this answer from the helper prove about what we passed in?"""
-        _, (_, _, answers) = self._follow(target, call, state)
+        _, (_, _, answers, _) = self._follow(target, call, state)
         proven = set()
         for param, value in _pair_arguments(target, call):
             name, _ = self._stands_for(value, state)
@@ -446,9 +477,19 @@ class _ToolScan:
         taint = reduce(_riskier, found)
         if FIXED_HOST.match(leading_text(expr, self.module.constants)[0]):
             taint = replace(taint, safe_for=taint.safe_for | {URL})
+        host = self._host_before_input(expr, state)
+        if host:
+            taint = _unlikely(
+                taint, {URL}, f"Input comes after the host, which comes from {host}. "
+                "That is only a problem if an attacker can change where that points."
+            )
         call = expr.value if isinstance(expr, ast.Await) else expr
-        if isinstance(call, ast.Call) and self._full_name(call.func) in SAFE_FILE_LOOKUPS:
-            return replace(taint, safe_for=taint.safe_for | {FILE}, resolved=False)
+        if isinstance(call, ast.Call):
+            if self._full_name(call.func) in SAFE_FILE_LOOKUPS:
+                return replace(taint, safe_for=taint.safe_for | {FILE}, resolved=False)
+            opens_path = getattr(call.func, "attr", None) == "open" and (self._sink(call, state) or [None])[0] == FILE
+            if self._full_name(call.func) in MEMORY_FILES | OPENS_FILE or opens_path:
+                return replace(taint, safe_for=taint.safe_for | {AS_IS}, resolved=False)
         if isinstance(call, ast.Call) and self._destination(call, state)[1]:
             return taint  # one of the project's own functions, so _parts() has worked out what it returns
         if not isinstance(expr, ast.Name):
@@ -457,6 +498,20 @@ class _ToolScan:
             if not same_as:
                 taint = _no_longer_as_is(taint)
         return taint
+
+    def _host_before_input(self, expr, state):
+        """In f"{BASE}/notes/{x}", input cannot change the host. Return the code that chooses it, here "BASE"."""
+        host, parts = None, _text_parts(expr)
+        if len(parts) < 2:
+            return None
+        for part in parts:
+            text = part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else None
+            if host and text and text[0] in "/?#" and not text.startswith("//"):
+                return host
+            if text is not None or self._taint(part, state):
+                return None  # fixed text first is handled by FIXED_HOST
+            host = ast.unparse(part)
+        return None
 
     def _stands_for(self, expr, state):
         """Return (the variable that leads to the same file as this expression, whether ".." is gone)."""
@@ -493,6 +548,9 @@ class _ToolScan:
                 name = name.rpartition(".")[0]
             return [taint for name, taint in state.items() if name.startswith(_dotted(node) + ".")]
         if isinstance(node, ast.Call):
+            in_thread = self._call_in_thread(node)
+            if in_thread is not node:
+                return self._parts(in_thread, state)
             taint = self._returned_by_helper(node, state, awaited)
             if taint:
                 return [taint]
@@ -519,6 +577,15 @@ class _ToolScan:
         return [part for child in ast.iter_child_nodes(node) for part in self._parts(child, state)]
 
     def _assign(self, target, value, state, same_object=True):
+        if same_object and isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+            pairs = list(zip(target.elts, value.elts))
+            # In `a, b = x, y`, each name gets its own value. Leave out swaps such as `a, b = b, a`.
+            is_swap = any(set(_names(t)) & set(_names(v)) for i, (t, _) in enumerate(pairs) for _, v in pairs[i + 1 :])
+            has_star = any(isinstance(item, ast.Starred) for item in target.elts + value.elts)
+            if len(target.elts) == len(value.elts) and not is_swap and not has_star:
+                for name, item in pairs:
+                    self._assign(name, item, state)
+                return
         taint = self._taint(value, state)
         whole = same_object and isinstance(target, ast.Name)
         new_type = self._type(value) if whole else None
@@ -538,9 +605,9 @@ class _ToolScan:
                 self.types[node.id] = new_type if known in (None, new_type) else MIXED
         # After `client = httpx.AsyncClient()`, treat client.get(...) like httpx.get(...).
         if isinstance(target, ast.Name) and isinstance(value, ast.Call):
-            library, _, member = (self._full_name(value.func) or "").rpartition(".")
-            if library in HTTP_LIBRARIES and member in HTTP_CLIENTS:
-                self.aliases[target.id] = library
+            created = CREATES.get(self._full_name(value.func))
+            if created:
+                self.aliases[target.id] = created
 
     # --- Sinks
 
@@ -551,6 +618,7 @@ class _ToolScan:
         for call in ast.walk(node):
             if not isinstance(call, ast.Call):
                 continue
+            call = self._call_in_thread(call)
             sink, target = self._destination(call, state)
             if sink:
                 self._report(call, *sink, state)
@@ -560,6 +628,22 @@ class _ToolScan:
                 pass  # a class with no __init__ of its own, so there is nothing to walk
             else:
                 self._note_unknown_call(call, state)
+
+    def _call_in_thread(self, call):
+        """asyncio.to_thread(load, name) runs load(name), so look at it that way."""
+        name = self._full_name(call.func) or ""
+        position = 1 if name.endswith(".run_in_executor") else RUNS_IN_THREAD.get(name)
+        if position is None or len(call.args) <= position:
+            return call
+        function, args, keywords = call.args[position], call.args[position + 1 :], call.keywords
+        if name.startswith("anyio."):
+            keywords = []  # these are settings for anyio, not for the function
+        if isinstance(function, ast.Call) and self._full_name(function.func) == "functools.partial" and function.args:
+            args, keywords = function.args[1:] + args, function.keywords + keywords
+            function = function.args[0]
+        if isinstance(function, (ast.Name, ast.Attribute)):
+            return ast.copy_location(ast.Call(function, args, keywords), call)
+        return call
 
     def _destination(self, call, state):
         """Return (sink, target): what a call does, or which function in the project it goes to."""
@@ -596,23 +680,25 @@ class _ToolScan:
     def _follow(self, target, call, state):
         """Walk the helper. Return (the taint that went in, what the helper proved about it).
 
-        The proof has three parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
+        The proof has four parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
         what is known about the value it returns, or None if we cannot tell,
-        and {answer: {parameter: safe_for}} for a helper whose answer is used as a yes or no.
+        {answer: {parameter: safe_for}} for a helper whose answer is used as a yes or no,
+        and whether it can return at all.
         """
         module, helper = target.module, target.function
         if _is_placeholder(helper) or self.depth >= MAX_CALL_DEPTH:
             self._note_unknown_call(call, state)
-            return {}, ({}, None, {})
+            return {}, ({}, None, {}, True)
         inside, types = self._arguments(target, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset(
-            (name, t.param, t.safe_for, t.resolved, t.checked_at, t.picks_for, t.picked_at) for name, t in inside.items()
+            (name, t.param, t.safe_for, t.resolved, t.checked_at, t.unlikely_for, t.unlikely_why) for name, t in inside.items()
         )
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
-        key = (self.name, module.name, helper.lineno, facts, classes)
+        key = (self.name, module.name, helper.lineno, helper.col_offset, facts, classes)
+        self.files.add(module.path)
         if key not in self.followed:
-            self.followed[key] = {}, None, {}  # a recursive call finds this, and so proves nothing
+            self.followed[key] = {}, None, {}, True  # a recursive call finds this, and so proves nothing
             caller = self.module, self.aliases, self.types, self.exits, self.returned, self.answers
             self.module, self.aliases, self.types = module, dict(module.aliases), types
             self.exits, self.returned, self.answers = [], [], []
@@ -626,7 +712,7 @@ class _ToolScan:
             answers = _proven_by_each_answer(helper, inside, self.answers)
             self.module, self.aliases, self.types, self.exits, self.returned, self.answers = caller
             self.depth -= 1
-            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers
+            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers, bool(exits)
         return inside, self.followed[key]
 
     def _returned_by_helper(self, call, state, awaited):
@@ -634,7 +720,7 @@ class _ToolScan:
         sink, target = self._destination(call, state)
         if sink or not _is_simple_call(target, awaited):
             return None
-        inside, (_, returned, _) = self._follow(target, call, state)
+        inside, (_, returned, _, _) = self._follow(target, call, state)
         if not inside or not returned:
             return None
         return replace(reduce(_riskier, inside.values()), **returned)
@@ -647,7 +733,7 @@ class _ToolScan:
         sink, target = self._destination(call, state) if isinstance(call, ast.Call) else (None, None)
         if sink or not _is_simple_call(target, awaited):
             return {}
-        _, (proven, _, _) = self._follow(target, call, state)
+        _, (proven, _, _, _) = self._follow(target, call, state)
         return {
             value.id: (state[value.id], *proven[param.arg])
             for param, value in _pair_arguments(target, call)
@@ -682,28 +768,35 @@ class _ToolScan:
         return inside, types
 
     def _sink(self, call, state):
-        """Return (rule, the value that matters, whether that value could be an attack), or None."""
+        """Return (rule, the values that matter, whether they could be an attack), or None."""
         name = self._full_name(call.func) or ""
         library, _, member = name.rpartition(".")
         if name in ALWAYS_SHELL:
-            return SHELL, _argument(call, "args"), True
+            return SHELL, _arguments(call, [(0, "args"), (0, "cmd")]), True
         if name in SHELL_IF_ASKED:
-            return SHELL, _argument(call, "args"), _asks_for_shell(call)
+            return SHELL, _arguments(call, [(0, "args")]), _asks_for_shell(call)
         if name in FILE_FUNCTIONS:
-            return FILE, _argument(call, "file"), True
-        if name == "urllib.request.urlopen" or (library in HTTP_LIBRARIES and member in HTTP_VERBS):
-            return URL, _argument(call, "url"), True
-        if isinstance(call.func, ast.Attribute) and call.func.attr in FILE_METHODS:
+            return FILE, _arguments(call, FILE_FUNCTIONS[name]), True
+        if name in {"urllib.request.urlopen", "urllib.request.urlretrieve"}:
+            return URL, _arguments(call, [(0, "url")]), True
+        if library in HTTP_LIBRARIES and member in HTTP_VERBS | HTTP_ANY_VERB:
+            return URL, _arguments(call, [(1 if member in HTTP_ANY_VERB else 0, "url")]), True
+        if isinstance(call.func, ast.Attribute):
             receiver = call.func.value
             # Many unrelated objects have .open(), so only count it when tool input is involved.
-            if call.func.attr != "open" or self._taint(receiver, state):
-                return FILE, receiver, True
+            if call.func.attr in PATH_METHODS and (call.func.attr != "open" or self._taint(receiver, state)):
+                return FILE, [receiver], True
+            if call.func.attr in FILE_WRITERS and call.args and self._taint(call.args[0], state):
+                return FILE, call.args[:1], True
         return None
 
-    def _report(self, call, rule, value, can_attack, state):
-        taint = self._taint(value, state) if value is not None and can_attack else None
+    def _report(self, call, rule, values, can_attack, state):
+        taints = [self._taint(value, state) for value in values] if can_attack else []
+        taints = [t for t in taints if t and rule not in t.safe_for and not (rule == FILE and AS_IS in t.safe_for)]
+        # copy(source, target) has two paths, so explain the more worrying one.
+        taint = min(taints, key=lambda t: (rule in t.unlikely_for, t.checked_at is not None), default=None)
         place = (self.module.path, call.lineno, self.module.lines[call.lineno - 1].strip())
-        if taint is None or rule in taint.safe_for or (rule == FILE and AS_IS in taint.safe_for):
+        if taint is None:
             self.reports.append(
                 Report("capability", rule, self.name, *place, f"This tool {CAPABILITY[rule]}.")
             )
@@ -712,12 +805,8 @@ class _ToolScan:
         if taint.checked_at:
             confidence = "medium"
             why += f" The check on {taint.checked_at} may already block this; confirm by hand."
-        if rule in taint.picks_for:
-            confidence = "low"
-            why = (
-                f"Input chooses this value at {taint.picked_at}, but does not seem to be part of it. "
-                "That is only a problem if an attacker can add to what it chooses from."
-            )
+        if rule in taint.unlikely_for:
+            confidence, why = "low", taint.unlikely_why
         steps = [f"{name} ({where})" for where, name in taint.steps]
         steps[0] = f"tool input {steps[0]}"
         steps.append(f"{ast.unparse(call.func)}() ({self._where(call.lineno)})")
@@ -763,8 +852,25 @@ def _choice(node):
     return None
 
 
+def _unlikely(taint, rules, why):
+    return replace(taint, unlikely_for=taint.unlikely_for | rules, unlikely_why=taint.unlikely_why or why)
+
+
 def _only_picks(taint, where):
-    return replace(taint, picks_for=frozenset({SHELL, FILE, URL}), picked_at=where)
+    why = (
+        f"Input chooses this value at {where}, but does not seem to be part of it. "
+        "That is only a problem if an attacker can add to what it chooses from."
+    )
+    return _unlikely(taint, {SHELL, FILE, URL}, why)
+
+
+def _text_parts(expr):
+    """The pieces of text that are joined together, in order."""
+    if isinstance(expr, ast.JoinedStr):
+        return [part.value if isinstance(part, ast.FormattedValue) else part for part in expr.values]
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return _text_parts(expr.left) + _text_parts(expr.right)
+    return [expr]
 
 
 def _no_longer_as_is(taint):
@@ -773,12 +879,12 @@ def _no_longer_as_is(taint):
 
 def _riskier(a, b):
     """Combine two taints, keeping only the safety facts that hold for both."""
-    base = min(a, b, key=lambda taint: len(taint.safe_for | taint.picks_for))
+    base = min(a, b, key=lambda taint: len(taint.safe_for | taint.unlikely_for))
     return replace(
         base,
         safe_for=a.safe_for & b.safe_for,
-        picks_for=(a.picks_for | a.safe_for) & (b.picks_for | b.safe_for) & {SHELL, FILE, URL},
-        picked_at=base.picked_at or a.picked_at or b.picked_at,
+        unlikely_for=(a.unlikely_for | a.safe_for) & (b.unlikely_for | b.safe_for) & {SHELL, FILE, URL},
+        unlikely_why=base.unlikely_why or a.unlikely_why or b.unlikely_why,
         resolved=a.resolved and b.resolved,
         same_as=a.same_as if a.same_as == b.same_as else None,
     )
@@ -864,8 +970,8 @@ def _proven_about_result(helper, returned, picked):
         "resolved": taint.resolved,
         # If only some exits are checked it is still reported, but point the reader to the check.
         "checked_at": next((t.checked_at for t in taints if t.checked_at), None),
-        "picks_for": taint.picks_for,
-        "picked_at": taint.picked_at,
+        "unlikely_for": taint.unlikely_for,
+        "unlikely_why": taint.unlikely_why,
     }
 
 
@@ -909,10 +1015,15 @@ def _names(expr):
     return [node.id for node in ast.walk(expr) if isinstance(node, ast.Name)]
 
 
-def _argument(call, keyword):
-    if call.args:
-        return call.args[0]
-    return next((k.value for k in call.keywords if k.arg == keyword), None)
+def _arguments(call, places):
+    """The values given for these arguments, each described as (position, name)."""
+    found = []
+    for position, name in places:
+        given = call.args[position : position + 1] or [k.value for k in call.keywords if k.arg == name]
+        # In run(*args, **options) we cannot see which value goes where, so it could be any of them.
+        unpacked = [a for a in call.args if isinstance(a, ast.Starred)] + [k.value for k in call.keywords if k.arg is None]
+        found += given or unpacked
+    return found
 
 
 def _asks_for_shell(call):

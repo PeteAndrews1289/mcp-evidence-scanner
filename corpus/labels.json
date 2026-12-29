@@ -20,5 +20,7 @@
   "10_sibling_folder/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
   "10_sibling_folder/fixed.py": [],
   "11_open_list/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
-  "11_open_list/fixed.py": []
+  "11_open_list/fixed.py": [],
+  "12_stored_function/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
+  "12_stored_function/fixed.py": []
 }

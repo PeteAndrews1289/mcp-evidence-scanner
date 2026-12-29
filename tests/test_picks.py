@@ -123,3 +123,22 @@ def test_the_reason_says_where_the_choice_was_made():
     [report] = [r for r in scan_source(source) if r.kind == "vulnerability"]
     assert "chooses this value at line 3" in report.why
     assert "if an attacker can add to" in report.why
+
+
+@pytest.mark.parametrize(
+    "body, count",
+    [
+        ("a, b = x, 'b'\nopen(b)", 0),
+        ("a, b = x, 'b'\nopen(a)", 1),
+        ("a, b = 'a', x\na, b = b, a\nopen(a)", 1),
+        ("a, *b = 'a', x\nopen(b[0])", 1),
+        ("a, b = split(x)\nopen(b)", 1),
+        ("a, (b, c) = 'a', ('b', x)\nopen(c)", 1),
+        ("folder = ROOT\nif old:\n    x, folder = x[4:], OLD\np = (folder / x).resolve()\n"
+         "if not p.is_relative_to(folder):\n    raise ValueError\nopen(p)", 0),
+        ("folder = ROOT\nif old:\n    folder, x = x, 'a'\np = (folder / x).resolve()\n"
+         "if not p.is_relative_to(folder):\n    raise ValueError\nopen(p)", 1),
+    ],
+)
+def test_setting_several_variables_at_once(body, count):
+    assert len(levels(body)) == count

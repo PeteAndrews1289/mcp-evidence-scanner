@@ -64,6 +64,7 @@ FILE_CASES = [
     "09_shared_handler",
     "10_sibling_folder",
     "11_open_list",
+    "12_stored_function",
 ]
 SHELL_CASES = [("01_shell_command", "git_log", "branch"), ("04_shell_via_helper", "show_commit", "commit")]
 

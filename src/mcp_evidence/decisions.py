@@ -1,0 +1,116 @@
+"""Remember what a person decided about a finding, and why.
+
+Decisions are kept in a log with one JSON object per line. We only ever add to it, so changing your mind leaves
+the earlier decision and its reason in place.
+
+A decision holds only while the code it was about stays the same. If any file that the input passed through has
+changed, or another tool now reaches the same line, the finding comes back along with your earlier reason.
+"""
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from .scanner import Report
+
+CONFIDENCE = ["high", "medium", "low"]
+VERDICTS = {
+    "false-alarm": "an attacker cannot use this",
+    "intended": "the tool is meant to have this access",
+    "real": "this needs fixing",  # stays in the list of findings
+}
+FIELDS = {"date", "verdict", "reason", "rule", "file", "line", "code", "fingerprint"}
+
+
+class DecisionError(Exception):
+    pass
+
+
+@dataclass
+class Finding:
+    """Every report about one line. Many tools can reach the same line, but it is one thing to fix."""
+
+    kind: str
+    rule: str
+    file: str
+    line: int
+    reports: list[Report]
+
+    @property
+    def best(self):
+        return min(self.reports, key=lambda r: (CONFIDENCE.index(r.confidence) if r.confidence else 0, len(r.steps)))
+
+    @property
+    def tools(self):
+        return sorted({report.tool for report in self.reports})
+
+    def fingerprint(self, project):
+        """Changes when any file that the input passed through changes, or when other tools reach this line."""
+        used = {path for report in self.reports for path in report.files}
+        sources = {module.path: module.lines for module in project.modules.values() if module.path in used}
+        return hashlib.sha256(json.dumps([self.tools, sorted(sources.items())]).encode()).hexdigest()
+
+
+def group(reports) -> list[Finding]:
+    """One finding per line: vulnerabilities first, with the ones most likely to be real at the top."""
+    found = {}
+    for report in reports:
+        found.setdefault((report.kind, report.rule, report.file, report.line), []).append(report)
+    findings = [Finding(*key, reports) for key, reports in found.items()]
+    last = len(CONFIDENCE)
+    return sorted(findings, key=lambda f: CONFIDENCE.index(f.best.confidence) if f.kind == "vulnerability" else last)
+
+
+def read(path: Path) -> list[dict]:
+    """Read the log, oldest decision first. A damaged log is an error, never "no decisions"."""
+    decisions = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as error:
+        raise DecisionError(f"Cannot read decisions: {error}") from error
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            decision = json.loads(line)
+        except ValueError:
+            decision = None
+        if not isinstance(decision, dict) or not FIELDS <= decision.keys() or decision["verdict"] not in VERDICTS:
+            raise DecisionError(f"{path} line {number} is not a decision")
+        decisions.append(decision)
+    return decisions
+
+
+def look_up(decisions, finding, project):
+    """Return (the latest decision about this line, whether it still holds), or (None, False)."""
+    fingerprint, earlier = finding.fingerprint(project), None
+    for decision in reversed(decisions):
+        if (decision["rule"], decision["file"]) != (finding.rule, finding.file):
+            continue
+        if decision["line"] == finding.line and decision["fingerprint"] == fingerprint:
+            return decision, True
+        if decision["code"] == finding.best.code:
+            earlier = earlier or decision
+    return earlier, False
+
+
+def record(path: Path, finding, project, verdict, reason):
+    if not reason.strip():
+        raise DecisionError("A decision needs a reason, so that someone can check it later")
+    decision = {
+        "date": date.today().isoformat(),
+        "verdict": verdict,
+        "reason": reason.strip(),
+        "rule": finding.rule,
+        "file": finding.file,
+        "line": finding.line,
+        "code": finding.best.code,
+        "tools": finding.tools,
+        "confidence": finding.best.confidence,
+        "scanner_said": finding.best.why,
+        "fingerprint": finding.fingerprint(project),
+    }
+    with path.open("a", encoding="utf-8", newline="\n") as file:
+        file.write(json.dumps(decision) + "\n")

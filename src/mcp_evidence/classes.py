@@ -33,6 +33,9 @@ class Classes:
     def __init__(self, project: Project):
         self.project = project
         self.attributes = {}  # answers already worked out by attribute_type()
+        self.stored = {}  # answers already worked out by stored_function()
+        self.lambdas = {}
+        self._creations = None
 
     # --- Finding things by name
 
@@ -80,7 +83,7 @@ class Classes:
                     return Target(*found, owner, func.value, True)
                 return Target(*found, owner or through_class, None, "classmethod" in kinds)
             if owner or through_class:
-                return None
+                return self.stored_function(owner, func.attr) if owner else None
 
         created = self.named(module, func)
         if created:
@@ -92,6 +95,129 @@ class Classes:
             return Target(module, module.functions[name])
         found = self.project.find(name, "functions") if name else None
         return Target(*found) if found else None
+
+    # --- Functions stored in objects: Service(find=find_note) and later self.find(name)
+
+    def stored_function(self, owner, attr) -> Target | None:
+        """The function that owner.attr holds, if everything that can set it agrees. None if we cannot tell."""
+        key = (owner.module.name, owner.node.name, attr)
+        if key not in self.stored:
+            self.stored[key] = None  # stops loops
+            values = self._stored_values(owner, attr)
+            targets = [self._as_function(*value) for value in values or []]
+            if targets and all(t and t.function is targets[0].function for t in targets):
+                self.stored[key] = targets[0]
+        return self.stored[key]
+
+    def _stored_values(self, owner, attr):
+        """Every value that can end up in owner.attr, as (module, functions around it, value). None if unknown."""
+        self._look_at_objects()
+        if attr in self._set_from_outside:
+            return None
+        family = self.family(owner)
+        # The object may really be of a class that inherits from this one.
+        family += [c for c in self._all_classes if c not in family and owner in self.family(c)]
+        values, given = [], None  # given: which argument, of which class, ends up in owner.attr
+        for ref in family:
+            module, node = ref
+            fields = [item for item in node.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)]
+            names = [item.target.id for item in fields]
+            if attr in names and any("dataclass" in ast.unparse(d) for d in node.decorator_list):
+                if given:
+                    return None
+                # Only count positions in the simple case.
+                simple = not node.bases and not any("ClassVar" in ast.unparse(f) or "init=" in ast.unparse(f) for f in fields)
+                default = fields[names.index(attr)].value
+                given = (None, names.index(attr) if simple else None, attr, default)
+            for method in (item for item in node.body if isinstance(item, FUNCTION)):
+                if method.name == attr:
+                    return None
+                params = [p.arg for p in method.args.posonlyargs + method.args.args]
+                named_only = [p.arg for p in method.args.kwonlyargs]
+                for stmt in ast.walk(method):
+                    targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
+                    if not any(isinstance(t, ast.Attribute) and ast.unparse(t) == f"self.{attr}" for t in targets):
+                        continue
+                    value = getattr(stmt, "value", None)
+                    name = getattr(value, "id", None)
+                    if method.name == "__init__" and name in params + named_only:
+                        if given or name in _stored_names(method):
+                            return None
+                        position = params.index(name) - 1 if name in params else None
+                        given = (method, position, name, _defaults(method).get(name))
+                    elif value is not None:
+                        values.append((module, (method,), value))
+        if given:
+            init, position, name, default = given
+            if name in self._replaced:
+                return None
+            for module, around, call, created in self._creations:
+                if owner not in self.family(created):
+                    continue
+                its_init = self.method(created, "__init__")
+                if (its_init[1] if its_init else None) is not init:
+                    return None  # it has its own __init__, which can pass on something else
+                if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                    return None
+                passed = [k.value for k in call.keywords if k.arg == name]
+                if not passed and position is not None:
+                    passed = call.args[position : position + 1]
+                if passed:
+                    values.append((module, around, passed[0]))
+                elif default is None or (position is None and call.args):
+                    return None
+                else:
+                    values.append((created.module, (), default))
+        return [v for v in values if not (isinstance(v[2], ast.Constant) and v[2].value is None)]
+
+    def _look_at_objects(self):
+        """Note every place that creates an object of one of our classes, or changes one from the outside."""
+        if self._creations is not None:
+            return
+        self._creations, self._replaced, self._set_from_outside = [], set(), set()
+        self._all_classes = [ClassRef(m, node) for m in self.project.modules.values() for node in m.classes.values()]
+
+        def visit(module, node, around, inside):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.Call):
+                    created = self.named(module, child.func)
+                    if inside and ast.unparse(child.func) in {"cls", "type(self)", "self.__class__"}:
+                        created = inside
+                    if created:
+                        self._creations.append((module, around, child, created))
+                    name = full_name(child.func, module.aliases)
+                    if name == "dataclasses.replace":
+                        self._replaced |= {k.arg for k in child.keywords}
+                    elif name == "setattr" and len(child.args) > 1:
+                        self._set_from_outside.add(getattr(child.args[1], "value", None))
+                elif isinstance(child, ast.Attribute) and isinstance(child.ctx, ast.Store):
+                    if getattr(child.value, "id", None) != "self":
+                        self._set_from_outside.add(child.attr)
+                is_class = isinstance(child, ast.ClassDef) and module.classes.get(child.name) is child
+                visit(
+                    module, child, (*around, child) if isinstance(child, FUNCTION) else around,
+                    ClassRef(module, child) if is_class else inside,
+                )
+
+        for module in self.project.modules.values():
+            visit(module, module.tree, (), None)
+
+    def _as_function(self, module, around, value):
+        local = set().union(*(_local_names(function) for function in around))
+        if isinstance(value, ast.Lambda):
+            called = {_first_name(node.func) for node in ast.walk(value) if isinstance(node, ast.Call)}
+            if called & local:
+                return None
+            if value not in self.lambdas:
+                body = ast.copy_location(ast.Return(value.body), value)
+                function = ast.FunctionDef("lambda", value.args, [body], [], None, None)
+                function.type_params = []
+                self.lambdas[value] = ast.copy_location(function, value)
+            return Target(module, self.lambdas[value])
+        if not isinstance(value, (ast.Name, ast.Attribute)) or _first_name(value) in local:
+            return None  # a local variable may only share its name with a function
+        found = self.target(module, value, {})
+        return found if found and found.function and not found.fills_first else None
 
     # --- Working out types
 
@@ -187,3 +313,28 @@ class Classes:
             return self.named(module, annotation) if annotation else None
         options = [option for option in options if option]
         return options[0] if options and all(o == options[0] for o in options) else None
+
+
+def _local_names(function):
+    """Parameters, variables and inner functions."""
+    names = {node.arg for node in ast.walk(function) if isinstance(node, ast.arg)}
+    names |= _stored_names(function)
+    return names | {node.name for node in ast.walk(function) if isinstance(node, FUNCTION) and node is not function}
+
+
+def _stored_names(function):
+    return {node.id for node in ast.walk(function) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+
+
+def _defaults(function):
+    args = function.args
+    positional = args.posonlyargs + args.args
+    pairs = list(zip(positional[len(positional) - len(args.defaults) :], args.defaults))
+    pairs += zip(args.kwonlyargs, args.kw_defaults)
+    return {param.arg: default for param, default in pairs if default is not None}
+
+
+def _first_name(expr):
+    while isinstance(expr, ast.Attribute):
+        expr = expr.value
+    return getattr(expr, "id", None)

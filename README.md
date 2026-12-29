@@ -28,6 +28,7 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\mcp-evidence.exe scan path\to\server
+.\.venv\Scripts\mcp-evidence.exe scan path\to\server --decisions my-decisions.jsonl
 .\.venv\Scripts\mcp-evidence.exe evaluate corpus
 .\.venv\Scripts\python.exe -m pytest
 ```
@@ -41,20 +42,35 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 | Medium | There is a check, but the scanner cannot tell whether it works |
 | Low | Input chooses the value, but does not seem to be part of it |
 
+### Remembering what you decided
+
+```powershell
+.\.venv\Scripts\mcp-evidence.exe decide path\to\server server.py:12 --verdict false-alarm --reason "Names come from a fixed list" --decisions my-decisions.jsonl
+```
+
+The verdict is `false-alarm`, `intended` (the tool is meant to have this access) or `real`. The first two stop the finding
+from counting, but it is still listed with your reason.
+
+- **A decision ends when the code changes.** If any file the input passed through is edited, or another tool reaches the
+  same line, the finding comes back with your earlier reason next to it.
+- **The log only grows.** Changing your mind adds a line, so you can always see what was decided and why.
+- **You have to name the file every time.** If the scanner looked for one by itself, a server could ship a file that
+  dismisses its own vulnerabilities. Keep the log outside the server's folder, with one log per server.
+
 ## Current score
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 11 of 11 | 8 of 65, with 26 more under review |
-| Recall (how many real bugs were found) | 11 of 11 | 4 of 5, one of them only partly |
+| Precision (how many findings were real) | 12 of 12 | 8 of 65, with 26 more under review |
+| Recall (how many real bugs were found) | 12 of 12 | 4 of 5, one of them only partly |
 
 The real servers were ones the scanner had never seen, and it was frozen before we looked. One of the 8 real findings
 is access the tool is *meant* to have. The scanner has improved since, but those servers helped to improve it, so
 the score stays as it was. See [the fresh test](docs/FRESH_TEST.md) for the details, and
 [the first real-world test](docs/REAL_WORLD_TEST.md) for how it got there.
 
-**Do not rely on this scanner yet.** On real servers most of what it reports is a false alarm, including most of what
-it calls high confidence. It lists what it could not follow, so read that part of the output before trusting a
+**Do not rely on this scanner yet.** On real servers most of what it reports is not a real mistake. In the fresh test
+that included most of what it called high confidence. That has improved since, but not on servers that are new to it. It lists what it could not follow, so read that part of the output before trusting a
 result of zero.
 
 ## The corpus
@@ -77,6 +93,7 @@ MCP client: the attack must work on the first and fail on the second.
 | `09_shared_handler` | Same as 02, but one handler runs every tool by looking it up in a table | Yes |
 | `10_sibling_folder` | The check also accepts a folder whose name starts the same way | Yes |
 | `11_open_list` | Input must be on a list, but the caller can add to the list | Yes |
+| `12_stored_function` | An object is handed a function that does not check the path | Yes |
 
 ## Known limits
 
@@ -84,8 +101,12 @@ MCP client: the attack must work on the first and fail on the second.
   the helper can return was checked. If one exit skips the check, it is reported with medium confidence, even when
   that exit can never happen in practice.
 - **Input that only picks something** gets low confidence. This is a judgement and can be wrong, so these findings are
-  shown and not hidden. The scanner does not check who can add to the list. When the lookup goes through a function
-  stored in an object, it is not recognized and can still get high confidence.
+  shown and not hidden. The scanner does not check who can add to the list. The same goes for input that comes after
+  a host chosen elsewhere, as in `f"{BASE_URL}/notes/{name}"`.
+- A function stored in an object is followed only if every place that could set it agrees on the same one.
+- **One mistake can give many findings.** If one function chooses the path for 40 tools, every line that opens it is listed.
+- **It only knows the dangerous calls listed in `sinks.py`.** Others that receive tool input are listed as blind spots.
+- A decision is not reopened by a change in a file that the input never passed through, such as a settings file.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
 - Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, and the SDK's low-level `Server`.

@@ -131,11 +131,20 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **Fix:** check the path as well. Being on the list is not enough.
 - **The part people miss:** each tool looks reasonable alone. A list only protects you if the attacker cannot add to it.
 
+### 12: The function that was handed in
+
+- **Bug:** `NoteService` opens whatever `self.find_path(name)` returns. It was created with `any_path`, which checks nothing.
+- **Attack:** the same as 02.
+- **Fix:** create it with `checked_path`. The class does not change at all.
+- **The part people miss:** nothing in the class tells you which function will run. You have to find the place where the
+  object is created. This style is called *dependency injection*, and it is common in larger projects.
+
 ## 5. How the scanner works
 
 `src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/tools.py` finds the tools,
 `src/mcp_evidence/classes.py` works out what each object is, `src/mcp_evidence/checks.py` recognizes folder checks, and
-`src/mcp_evidence/scanner.py` does the analysis. The technique is called **taint tracking**.
+`src/mcp_evidence/scanner.py` does the analysis. `src/mcp_evidence/sinks.py` lists the dangerous calls, and
+`src/mcp_evidence/decisions.py` remembers your verdicts. The technique is called **taint tracking**.
 
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
 2. **Find the tools.** Look for functions decorated with `@something.tool()`, and for the other ways to register one.
@@ -149,6 +158,8 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 7. **Follow methods.** For `store.load(name)`, first work out the class of `store`. Clues include
    `store = NoteStore()`, a type hint such as `store: NoteStore`, or a function that returns a `NoteStore`. If there
    is no clue, or the clues disagree, do not guess: record a blind spot. This is called *type inference*.
+   The same goes for a function stored in an object (`stored_function()`). If the project creates one object with a safe
+   function and another with an unsafe one, the scanner trusts neither.
 8. **Take safety checks into account.** After `if not path.is_relative_to(folder): raise`, the rest of the
    code only runs when the path is inside the folder. `_proves()` works this out. If the check is in a helper,
    it only counts when there is no way out of the helper that avoids it (`_proven_on_every_exit()`). For `path = checked_path(name)`, every value the helper can return must be either checked
@@ -170,6 +181,17 @@ If the scanner sees a check it does not understand, it still reports the finding
 and the line number of the check. It would rather say "look here" than guess. Every downgrade comes with its reason, so
 a person can disagree with it.
 
+### Remembering decisions
+
+A tool that shows the same dismissed alarm every time trains you to stop reading. So `decide` records a verdict and a
+reason. The danger is the opposite mistake: a dismissed finding that later becomes a real bug. Four rules guard against that:
+
+1. **The decision is tied to the code.** The log stores a *fingerprint* (a hash) of every file the input passed through. Edit
+   one, and the fingerprint no longer matches, so the finding comes back. A line number alone would miss a removed check.
+2. **Dismissed is not hidden.** It is still listed, with the reason.
+3. **A reason is required,** and nothing is ever removed from the log. That makes it possible to check the judgements later.
+4. **The server under test has no say.** The scanner never picks up a decisions file by itself.
+
 ## 6. What the score means
 
 - **Precision:** of everything reported, how much was real? Low precision means people start ignoring the tool.
@@ -183,7 +205,7 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 11 of 11 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 12 of 12 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
 [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md), where it went from 0 of 5 known bugs to 4 of 5.
 
@@ -194,6 +216,9 @@ only partly, but most of its findings were false alarms.
 
 **Always test the fixed version too.** In the fresh test the scanner flagged the bugs, and then flagged them again after they
 were fixed. So it was right for the wrong reason: it saw input reach a file, not that a check was missing.
+
+**Seeing more costs precision.** Teaching the scanner more dangerous calls found 5 more real lines, and 20 more false alarms
+overall. That is a fair trade only if the confidence levels let you read the likely ones first.
 
 ## 7. Check yourself
 
@@ -217,7 +242,10 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 16. Why did the scanner have to be frozen before the fresh test?
 17. In pair 11 the input must be on a list. Why is that not enough?
 18. Why does the scanner show `open(FILES[name])` with low confidence and not hide it?
-19. Someone says "100% precision, impressive". What is the honest reply?
+19. In pair 12, which line would you have to read to know whether `NoteService` is safe?
+20. You dismiss a finding, and later someone deletes the check it relied on. How does the scanner notice?
+21. Why does the scanner not look for a decisions file inside the server's folder?
+22. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

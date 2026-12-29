@@ -217,3 +217,12 @@ The last known bug is in `excel-mcp-server`. The scanner does not know that `loa
 
 **4 of 5 is not a fair recall score.** We read these five bugs, then built what was needed to find them. The next score
 has to come from servers we have not looked at.
+
+## Later: the last known bug
+
+The scanner now knows `load_workbook()`, so it reports the bug in `excel-mcp-server` 0.1.7: **5 of 5**. As above, this is
+not a fair score, because these five bugs are what we built it to find.
+
+It reports 41 lines there, but they have one cause: a single function that chooses the path. It reports the same 41 lines in the
+fixed version. That version checks the path when the server runs over the network, but still allows any path when it runs
+locally. So one way out really is unchecked, and a person has to decide whether that is acceptable.

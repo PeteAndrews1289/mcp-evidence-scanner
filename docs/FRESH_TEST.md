@@ -162,3 +162,27 @@ safe until you notice that the caller can add a variant with any name.
   false alarm, in `windows-mcp`, because the scanner now also follows input that is stored on an object.
 - Of the 13 high-confidence false alarms left, 6 are lookups through a function stored in an object, which the scanner
   cannot follow yet.
+
+### Stored functions, and more dangerous calls
+
+Two changes. The scanner now follows functions stored in objects, such as `Service(find=checked_path)`, and helpers that
+always raise an error. It also knows many more calls that open files (Excel, audio, images, `shutil.copy`), including ones
+run in another thread.
+
+| | Before this change | After |
+|---|---|---|
+| Findings | 73 | **118** |
+| Real mistakes | 7 | **12** |
+| Access the tool is meant to have | 1 | 5 |
+| Under review | 26 | 42 |
+| False alarms | 39 | 59 |
+| ...marked high / medium / low | 13 / 10 / 16 | **0** / 19 / 40 |
+| High-confidence findings | 14 | 1, and it is real |
+
+- **There are more false alarms than before.** Seeing more calls means more to be wrong about. Two thirds are marked low.
+- The 5 new real lines are 4 file writes in `phantom-audio` that it missed in the fresh test, and one more line of the
+  `mcp-url-downloader` bug.
+- The two findings that disappeared, one per version of `kicad-mcp-pro`, were false alarms.
+- **One high-confidence finding is too few to say that high confidence can be trusted.** Most of the real mistakes are
+  medium. Only a new set of servers can test this.
+- One person judged all of these lines by reading the code. Nobody has checked those judgements yet.
