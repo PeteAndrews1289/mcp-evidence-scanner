@@ -72,4 +72,50 @@ Written on 2026-12-29, before anything was downloaded. Claude had seen the other
 
 ## Results
 
-Not run yet.
+Run on 2026-12-29 with the scanner as frozen. Claude judged every finding by reading the code, and nobody has
+spot-checked those verdicts yet.
+
+### Known bugs: 4 of 5 found, one of them only partly
+
+| Package | Found? | Notes |
+|---|---|---|
+| `kicad-mcp-pro` | Yes | Three of the unsafe writes |
+| `djust` | Yes | The exact line |
+| `mcp-url-downloader` | Yes | One of its two requests, and one of its two tools |
+| `phantom-audio` | Partly | Right tool and right cause, but it flagged the lock file and not the main audio writes |
+| `aws-mcp` | No | Lost the trail at `self.backend.execute()`, which it listed as a blind spot |
+
+### Findings: 91 lines
+
+| Verdict | All 13 files | Without the three fixed versions |
+|---|---|---|
+| Real mistake | 7 | 7 |
+| Intended access | 1 | 1 |
+| False alarm | 57 | 27 |
+| Under review | 26 | 13 |
+| Total | 91 | 48 |
+
+The fixed versions are mostly the same code again, so their false alarms are counted twice in the first column.
+
+Why the 27 were false alarms:
+
+| Cause | Lines |
+|---|---|
+| A safety check it did not understand | 14 |
+| Input only picks from a list, or is looked up, and never becomes the path | 10 |
+| Other | 3 |
+
+### What this shows
+
+- **It cannot tell when a bug is fixed.** All three fixed versions were still flagged.
+- **High confidence means little.** Of 21 high-confidence lines, 20 were false alarms.
+- **No findings does not mean safe.** It found none of the tools in `lean-lsp-mcp`, and said so.
+
+### Predictions against results
+
+| Question | peteandrews1289 | Claude | Result |
+|---|---|---|---|
+| Known bugs found | 1, maybe 2 | 3 | 4, one partly |
+| False alarms, all 13 files | 25 | 40 | 57 |
+| Most common cause | Things it does not understand | Checks, mainly yes/no helpers | Checks it does not understand, but few were yes/no helpers |
+| Most likely missed | `aws-mcp` | `kicad-mcp-pro` | `aws-mcp` |
