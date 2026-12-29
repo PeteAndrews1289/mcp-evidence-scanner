@@ -10,6 +10,7 @@ from .project import Project
 from .scanner import scan_project
 
 SHOW_AT_MOST = 10
+CONFIDENCE = ["high", "medium", "low"]
 
 
 def scan_command(target: Path) -> int:
@@ -27,13 +28,22 @@ def scan_command(target: Path) -> int:
     findings = {}
     for report in result.reports:
         findings.setdefault((report.kind, report.rule, report.file, report.line), []).append(report)
-    vulnerabilities = 0
-    for (kind, rule, file, line), reports in findings.items():
+
+    def best(reports):
+        return min(reports, key=lambda report: (CONFIDENCE.index(report.confidence), len(report.steps)))
+
+    # Vulnerabilities first, and the ones most likely to be real at the top.
+    def order(finding):
+        (kind, *_), reports = finding
+        return CONFIDENCE.index(best(reports).confidence) if kind == "vulnerability" else len(CONFIDENCE)
+
+    counts = Counter()
+    for (kind, rule, file, line), reports in sorted(findings.items(), key=order):
         tools = sorted({report.tool for report in reports})
         named = f"tool {tools[0]}" + (f" and {len(tools) - 1} more" if len(tools) > 1 else "")
         if kind == "vulnerability":
-            vulnerabilities += 1
-            example = min(reports, key=lambda report: (report.confidence != "high", len(report.steps)))
+            example = best(reports)
+            counts[example.confidence] += 1
             print(f"VULNERABLE {rule} in {named} (confidence: {example.confidence})")
             print(f"  {file}:{line}: {example.code}")
             print(f"  path: {' -> '.join(example.steps)}")
@@ -44,7 +54,9 @@ def scan_command(target: Path) -> int:
         print(f"NOT SCANNED {path}: {error}")
 
     files = len(project.modules) + len(project.unreadable)
-    print(f"\nFiles: {files}. Tools found: {result.tools}. Vulnerabilities: {vulnerabilities}.")
+    vulnerabilities = counts.total()
+    split = ", ".join(f"{counts[level]} {level}" for level in CONFIDENCE if counts[level])
+    print(f"\nFiles: {files}. Tools found: {result.tools}. Vulnerabilities: {vulnerabilities}{f' ({split})' if split else ''}.")
     print_blind_spots(result, len(project.unreadable))
     if project.unreadable:
         return 2

@@ -35,12 +35,18 @@ python -m venv .venv
 `scan` exits with 0 if it finds nothing and noticed no blind spots, 1 if it finds vulnerabilities, 2 if a file
 could not be scanned, and 3 if it found nothing but could not see everything.
 
+| Confidence | What it means |
+|---|---|
+| High | Input reaches the dangerous call, and no check was seen |
+| Medium | There is a check, but the scanner cannot tell whether it works |
+| Low | Input chooses the value, but does not seem to be part of it |
+
 ## Current score
 
 | | Our own servers | Real servers |
 |---|---|---|
-| Precision (how many findings were real) | 10 of 10 | 8 of 65, with 26 more under review |
-| Recall (how many real bugs were found) | 10 of 10 | 4 of 5, one of them only partly |
+| Precision (how many findings were real) | 11 of 11 | 8 of 65, with 26 more under review |
+| Recall (how many real bugs were found) | 11 of 11 | 4 of 5, one of them only partly |
 
 The real servers were ones the scanner had never seen, and it was frozen before we looked. One of the 8 real findings
 is access the tool is *meant* to have. The scanner has improved since, but those servers helped to improve it, so
@@ -70,14 +76,16 @@ MCP client: the attack must work on the first and fail on the second.
 | `08_returned_check` | A helper returns a checked path, but one way out skips the check | Yes |
 | `09_shared_handler` | Same as 02, but one handler runs every tool by looking it up in a table | Yes |
 | `10_sibling_folder` | The check also accepts a folder whose name starts the same way | Yes |
+| `11_open_list` | Input must be on a list, but the caller can add to the list | Yes |
 
 ## Known limits
 
 - **False alarms when a helper has an unchecked way out.** `path = checked_path(name)` is trusted only if every path
   the helper can return was checked. If one exit skips the check, it is reported with medium confidence, even when
   that exit can never happen in practice.
-- **False alarms when input only picks something.** If input is looked up in a list of real files, the path comes from
-  the list and not from the input. The scanner cannot tell the difference yet.
+- **Input that only picks something** gets low confidence. This is a judgement and can be wrong, so these findings are
+  shown and not hidden. The scanner does not check who can add to the list. When the lookup goes through a function
+  stored in an object, it is not recognized and can still get high confidence.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
 - Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, and the SDK's low-level `Server`.

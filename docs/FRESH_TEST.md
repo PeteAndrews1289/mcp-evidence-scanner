@@ -141,3 +141,24 @@ Then we ran the old and new scanner on all 28 packages from both tests and compa
   check on one, which leaves the other: a search pattern that only picks from existing files.
 
 What is left is mostly input that picks from a list and never becomes part of the path. Confidence is still not useful.
+
+### Input that only picks
+
+The next change separates input that *becomes* a path from input that only *chooses* one, as in `FILES[name]`. These
+findings are still shown, but with low confidence and the reason. Only a list written out in the code counts as proof.
+
+We do not hide them because of `kicad-mcp-pro`. Its published bug sits behind `if name not in variants: raise`, which looks
+safe until you notice that the caller can add a variant with any name.
+
+| | Before this change | After |
+|---|---|---|
+| Findings | 79 | 73 |
+| False alarms | 45 | **39**, of which 16 are marked low |
+| Real mistakes marked low | none | none |
+| High-confidence lines that are false alarms | 21 of 22 | 13 of 14 |
+
+- No line under review was lost or marked low.
+- On the 15 packages from the first test, all 17 false alarms in `jupyter-mcp-server` went from medium to low. There is one new
+  false alarm, in `windows-mcp`, because the scanner now also follows input that is stored on an object.
+- Of the 13 high-confidence false alarms left, 6 are lookups through a function stored in an object, which the scanner
+  cannot follow yet.

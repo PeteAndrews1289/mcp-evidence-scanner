@@ -63,6 +63,7 @@ FILE_CASES = [
     "08_returned_check",
     "09_shared_handler",
     "10_sibling_folder",
+    "11_open_list",
 ]
 SHELL_CASES = [("01_shell_command", "git_log", "branch"), ("04_shell_via_helper", "show_commit", "commit")]
 
@@ -107,6 +108,9 @@ def test_path_traversal(tmp_path, case, version, attack_works):
 
     # Pair 10 stops the usual attack, but not one on a folder whose name starts the same way.
     attack = "../notes-private/diary.txt" if case == "10_sibling_folder" else "../private.txt"
+    if case == "11_open_list":  # first add the path to the list, then ask for it
+        assert "PRIVATE" not in call(module, "read_note", name=attack)[1]
+        call(module, "register_note", name=attack)
     _, attacked = call(module, "read_note", name=attack)
     assert ("PRIVATE" in attacked) is attack_works
 

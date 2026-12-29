@@ -147,4 +147,4 @@ def test_one_unsafe_line_is_shown_once_however_many_tools_reach_it(tmp_path, cap
     output = capsys.readouterr().out
     assert output.count("VULNERABLE") == 1
     assert "tool t0 and 2 more" in output
-    assert "Vulnerabilities: 1." in output
+    assert "Vulnerabilities: 1 (1 high)." in output

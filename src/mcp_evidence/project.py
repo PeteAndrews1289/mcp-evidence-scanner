@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+ADDS_TO = {"append", "appendleft", "add", "extend", "insert", "setdefault", "update"}  # methods that change a collection
 SKIP_FOLDERS = {".venv", "venv", "node_modules", ".git", "__pycache__", "site-packages"}
 
 
@@ -22,6 +23,7 @@ class Module:
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]  # top-level functions
     classes: dict[str, ast.ClassDef]  # top-level classes
     instances: dict[str, ast.Call]  # top-level objects, e.g. {"store": the call NoteStore()}
+    fixed_lists: dict[str, ast.expr]  # top-level lists of plain values that nothing in the project changes
 
 
 class Project:
@@ -34,6 +36,10 @@ class Project:
                 self.modules[module.name] = module
             except (SyntaxError, ValueError, RecursionError) as error:
                 self.unreadable[path] = str(error)
+        changed = {name for module in self.modules.values() for name in _changed_names(module.tree)}
+        for module in self.modules.values():
+            for name in changed & module.fixed_lists.keys():
+                del module.fixed_lists[name]
 
     @classmethod
     def read(cls, target: Path) -> "Project":
@@ -64,7 +70,7 @@ class Project:
     def find(self, dotted: str, kind: str):
         """Turn "notes.store.load" into (module, function), or None if it is not in this project.
 
-        `kind` says what to look for: "functions", "classes" or "instances".
+        `kind` says what to look for: "functions", "classes", "instances" or "fixed_lists".
         """
         seen = set()
         while dotted not in seen:
@@ -109,8 +115,45 @@ def _parse(path, source):
         if isinstance(target, ast.Name)
     }
     aliases, constants = _imports(tree, package), _string_constants(tree)
+    fixed_lists = {
+        target.id: node.value
+        for node in tree.body
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and is_fixed_list(node.value)
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    }
     lines = source.splitlines()
-    return Module(path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances)
+    return Module(path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances, fixed_lists)
+
+
+def is_fixed_list(node):
+    """True for ("a", "b") and other collections written out in the code, with nothing worked out at runtime."""
+    if isinstance(node, ast.Call) and getattr(node.func, "id", None) in {"frozenset", "set", "tuple", "list"}:
+        return len(node.args) == 1 and not node.keywords and is_fixed_list(node.args[0])
+    items = node.keys if isinstance(node, ast.Dict) else getattr(node, "elts", None)
+    return items is not None and all(isinstance(item, ast.Constant) for item in items)
+
+
+def base_name(node):
+    """The variable at the start of `table["a"][0]`, or the last part of `settings.table`."""
+    while isinstance(node, ast.Subscript):
+        node = node.value
+    return getattr(node, "id", None) or getattr(node, "attr", None)
+
+
+def _changed_names(tree):
+    """Names of collections that are added to or replaced after they are created, anywhere in the file."""
+    times_set = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ADDS_TO:
+            yield base_name(node.func.value)
+        elif isinstance(node, (ast.Subscript, ast.Attribute)) and isinstance(node.ctx, ast.Store):
+            yield base_name(node)
+        elif isinstance(node, ast.AugAssign):
+            yield base_name(node.target)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            times_set[node.id] = times_set.get(node.id, 0) + 1
+    yield from (name for name, times in times_set.items() if times > 1)
 
 
 def _imports(tree, package):

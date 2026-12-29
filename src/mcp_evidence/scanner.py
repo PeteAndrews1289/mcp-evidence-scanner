@@ -15,7 +15,7 @@ from functools import reduce
 
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
 from .classes import MIXED, Classes
-from .project import Project, full_name, leading_text
+from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, leading_text
 from .tools import BlindSpot, ToolFinder
 
 SHELL, FILE, URL = "shell-command", "file-path", "url-fetch"
@@ -68,6 +68,8 @@ class Taint:
     resolved: bool = False  # Path.resolve() or os.path.realpath() was called, so ".." is gone
     same_as: str | None = None  # another variable that leads to the same file, as in `real = path.resolve()`
     checked_at: str | None = None  # where we saw a check but could not interpret it
+    picks_for: frozenset[str] = frozenset()  # rules where the input only chose this value, and is not part of it
+    picked_at: str | None = None
 
 
 @dataclass
@@ -228,6 +230,7 @@ class _ToolScan:
             return finished if after is not None else None
 
         self._check_calls(stmt, state)
+        self._add_to_collections(stmt, state)
         proven = self._proven_by_helper(stmt, state) | self._proven_by_relative_to(stmt, state)
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
@@ -248,6 +251,38 @@ class _ToolScan:
                 for rule in safe_for:
                     _mark_safe(state, name, rule)
         return state
+
+    def _forget(self, name, state):
+        """`name` is being replaced, so what we knew about `name` and `name.anything` is out of date."""
+        for key in [key for key in state if key == name or key.startswith(name + ".")]:
+            del state[key]
+
+    def _add_to_collections(self, stmt, state):
+        """After `items.append(x)`, `items["a"] = x` or `item.path = x`, those hold tool input too."""
+        added = []
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ADDS_TO:
+                if not self.classes.target(self.module, node.func, self.types):
+                    added += [(node.func.value, value) for value in node.args + [k.value for k in node.keywords]]
+            elif isinstance(node, ast.Assign):
+                added += [(target, node.value) for target in node.targets if isinstance(target, ast.Subscript)]
+                for target in node.targets:
+                    if isinstance(target, ast.Attribute) and _dotted(target):  # request.path = x
+                        taint = self._taint(node.value, state)
+                        self._forget(_dotted(target), state)
+                        if taint:
+                            step = (self._where(target.lineno), _dotted(target))
+                            taint = replace(_no_longer_as_is(taint), steps=taint.steps + (step,), same_as=None)
+                            state[_dotted(target)] = taint
+        for collection, value in added:
+            while isinstance(collection, ast.Subscript):
+                collection = collection.value
+            taint = self._taint(value, state)
+            if taint and isinstance(collection, ast.Name):
+                name = collection.id
+                step = (self._where(collection.lineno), name)
+                taint = replace(_no_longer_as_is(taint), steps=taint.steps + (step,), same_as=None)
+                state[name] = _riskier(state[name], taint) if name in state else taint
 
     def _if(self, stmt, state):
         self._check_calls(stmt.test, state)
@@ -314,6 +349,14 @@ class _ToolScan:
         if inside:
             return inside[1]
 
+        # name in ("a", "b") or name == "a": the input can only be one of the values written in the code
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Name):
+            op, other = test.ops[0], test.comparators[0]
+            is_member = isinstance(op, ast.In if outcome else ast.NotIn) and self._is_fixed_list(other)
+            is_equal = isinstance(op, ast.Eq if outcome else ast.NotEq) and isinstance(other, ast.Constant)
+            if test.left.id in state and (is_member or is_equal):
+                return {(test.left.id, rule) for rule in (SHELL, FILE, AS_IS, URL)}
+
         # target.host in ALLOWED_HOSTS, unless the caller also chose the list
         if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Attribute):
             name = getattr(test.left.value, "id", None)
@@ -322,6 +365,14 @@ class _ToolScan:
                     if not self._taint(test.comparators[0], state):
                         return {(name, URL)}
         return set()
+
+    def _is_fixed_list(self, expr):
+        if is_fixed_list(expr):
+            return True
+        name = self._full_name(expr)
+        if name is None or getattr(expr, "id", None) in self.types:  # a local variable, not the one in the file
+            return False
+        return name in self.module.fixed_lists or self.classes.project.find(name, "fixed_lists") is not None
 
     def _proves_either_way(self, tests, outcome, state):
         """We know one of these was `outcome` but not which, so keep only what all of them would prove."""
@@ -430,18 +481,41 @@ class _ToolScan:
     def _parts(self, node, state, awaited=False):
         """The taint of each piece of tool input inside this expression."""
         if isinstance(node, ast.Name):
-            return [state[node.id]] if node.id in state else []
+            if node.id in state or node.id in {"self", "cls"}:
+                return [state[node.id]] if node.id in state else []
+            return [taint for name, taint in state.items() if name.startswith(node.id + ".")]
+        if isinstance(node, ast.Attribute) and _dotted(node):
+            # For request.path.name, look for request.path.name, then request.path, then request.
+            name = _dotted(node)
+            while name:
+                if name in state:
+                    return [state[name]]
+                name = name.rpartition(".")[0]
+            return [taint for name, taint in state.items() if name.startswith(_dotted(node) + ".")]
         if isinstance(node, ast.Call):
             taint = self._returned_by_helper(node, state, awaited)
             if taint:
                 return [taint]
             # We do not know what comes back, so assume it contains whatever went in, with nothing proven.
             sink, target = self._destination(node, state)
+            if not target and not sink and getattr(node.func, "attr", None) == "get" and node.args:
+                # table.get(name, default)
+                contents = [node.func, *node.args[1:], *node.keywords]
+                return [part for child in contents for part in self._parts(child, state)] + [
+                    _only_picks(part, self._where(node.lineno)) for part in self._parts(node.args[0], state)
+                ]
             if target and not sink:
                 parts = [part for child in ast.iter_child_nodes(node) for part in self._parts(child, state)]
                 return [replace(part, resolved=False) for part in parts]
         if isinstance(node, ast.Await):
             return self._parts(node.value, state, awaited=True)
+        choice = _choice(node)
+        if choice:
+            contents, choosers = choice
+            where = self._where(node.lineno)
+            return [part for child in contents for part in self._parts(child, state)] + [
+                _only_picks(part, where) for child in choosers for part in self._parts(child, state)
+            ]
         return [part for child in ast.iter_child_nodes(node) for part in self._parts(child, state)]
 
     def _assign(self, target, value, state, same_object=True):
@@ -456,11 +530,10 @@ class _ToolScan:
                 for name, other in state.items():
                     if other.same_as == node.id:  # it matched the old value, not the new one
                         state[name] = replace(other, same_as=None)
+                self._forget(node.id, state)
                 if taint:
                     steps = taint.steps + ((self._where(node.lineno), node.id),)
                     state[node.id] = replace(taint, steps=steps, same_as=same_as if same_as != node.id else None)
-                else:
-                    state.pop(node.id, None)
                 known = self.types.get(node.id)
                 self.types[node.id] = new_type if known in (None, new_type) else MIXED
         # After `client = httpx.AsyncClient()`, treat client.get(...) like httpx.get(...).
@@ -472,6 +545,9 @@ class _ToolScan:
     # --- Sinks
 
     def _check_calls(self, node, state):
+        for named in ast.walk(node):
+            if isinstance(named, ast.NamedExpr):  # (path := folder / name)
+                self._assign(named.target, named.value, state)
         for call in ast.walk(node):
             if not isinstance(call, ast.Call):
                 continue
@@ -521,7 +597,7 @@ class _ToolScan:
         """Walk the helper. Return (the taint that went in, what the helper proved about it).
 
         The proof has three parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
-        (safe_for, resolved, checked_at) for the value it returns, or None if we cannot tell,
+        what is known about the value it returns, or None if we cannot tell,
         and {answer: {parameter: safe_for}} for a helper whose answer is used as a yes or no.
         """
         module, helper = target.module, target.function
@@ -530,7 +606,9 @@ class _ToolScan:
             return {}, ({}, None, {})
         inside, types = self._arguments(target, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
-        facts = frozenset((name, t.param, t.safe_for, t.resolved, t.checked_at) for name, t in inside.items())
+        facts = frozenset(
+            (name, t.param, t.safe_for, t.resolved, t.checked_at, t.picks_for, t.picked_at) for name, t in inside.items()
+        )
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
         key = (self.name, module.name, helper.lineno, facts, classes)
         if key not in self.followed:
@@ -541,7 +619,8 @@ class _ToolScan:
             self.depth += 1
             end = self._block(helper.body, inside)
             exits = self.exits + ([end] if end is not None else [])
-            returned = _proven_about_result(helper, self.returned)
+            picked = _only_picks(reduce(_riskier, inside.values()), self._where(helper.lineno)) if inside else None
+            returned = _proven_about_result(helper, self.returned, picked)
             if end is not None:  # falling off the end returns None, which counts as "no"
                 self.answers.append({answer: self._known_if(None, answer, end) for answer in (True, False)})
             answers = _proven_by_each_answer(helper, inside, self.answers)
@@ -558,9 +637,7 @@ class _ToolScan:
         inside, (_, returned, _) = self._follow(target, call, state)
         if not inside or not returned:
             return None
-        safe_for, resolved, checked_at = returned
-        taint = reduce(_riskier, inside.values())
-        return replace(taint, safe_for=safe_for, resolved=resolved, checked_at=checked_at)
+        return replace(reduce(_riskier, inside.values()), **returned)
 
     def _proven_by_helper(self, stmt, state):
         """If this whole statement is `helper(x)`, return what we now know about the variables passed."""
@@ -635,6 +712,12 @@ class _ToolScan:
         if taint.checked_at:
             confidence = "medium"
             why += f" The check on {taint.checked_at} may already block this; confirm by hand."
+        if rule in taint.picks_for:
+            confidence = "low"
+            why = (
+                f"Input chooses this value at {taint.picked_at}, but does not seem to be part of it. "
+                "That is only a problem if an attacker can add to what it chooses from."
+            )
         steps = [f"{name} ({where})" for where, name in taint.steps]
         steps[0] = f"tool input {steps[0]}"
         steps.append(f"{ast.unparse(call.func)}() ({self._where(call.lineno)})")
@@ -659,16 +742,43 @@ def _mark_safe(state, name, rule):
                 _mark_safe(state, *fact)
 
 
+def _dotted(node):
+    """ "request.path" for that expression, or None if it is anything but names and dots."""
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return f"{base}.{node.attr}" if base else None
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _choice(node):
+    """For code that chooses between values, return (the values, what does the choosing)."""
+    if isinstance(node, ast.IfExp):
+        return [node.body, node.orelse], [node.test]
+    if isinstance(node, ast.Subscript):
+        return [node.value], [node.slice]
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+        results = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+        tests = [test for part in node.generators for test in part.ifs]
+        return results + [part.iter for part in node.generators], tests
+    return None
+
+
+def _only_picks(taint, where):
+    return replace(taint, picks_for=frozenset({SHELL, FILE, URL}), picked_at=where)
+
+
 def _no_longer_as_is(taint):
     return replace(taint, safe_for=taint.safe_for - {AS_IS})
 
 
 def _riskier(a, b):
     """Combine two taints, keeping only the safety facts that hold for both."""
-    base = a if len(a.safe_for) <= len(b.safe_for) else b
+    base = min(a, b, key=lambda taint: len(taint.safe_for | taint.picks_for))
     return replace(
         base,
         safe_for=a.safe_for & b.safe_for,
+        picks_for=(a.picks_for | a.safe_for) & (b.picks_for | b.safe_for) & {SHELL, FILE, URL},
+        picked_at=base.picked_at or a.picked_at or b.picked_at,
         resolved=a.resolved and b.resolved,
         same_as=a.same_as if a.same_as == b.same_as else None,
     )
@@ -732,8 +842,11 @@ def _is_simple_call(target, awaited):
     return not helper.decorator_list and awaited == isinstance(helper, ast.AsyncFunctionDef)
 
 
-def _proven_about_result(helper, returned):
-    """What is true of the returned value, whichever `return` was used. None if we cannot tell."""
+def _proven_about_result(helper, returned, picked):
+    """What is true of the returned value, whichever `return` was used. None if we cannot tell.
+
+    `picked` stands in for a value that we saw no input in. The input may still have chosen it.
+    """
     if _is_generator(helper):
         return None
     own_names = {n.id for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
@@ -741,13 +854,19 @@ def _proven_about_result(helper, returned):
     taints = [taint for _, taint in returned if taint]
     for value, taint in returned:
         # No taint here can mean "a fixed value" or "we lost track". Only a fixed value is known to be safe.
-        if value and not taint and own_names & set(_names(value)):
-            return None
+        if value and not taint and (own_names & set(_names(value)) or not taints) and picked:
+            taints.append(picked)
     if not taints:
         return None
     taint = reduce(_riskier, taints)
-    # If only some exits are checked it is still reported, but point the reader to the check.
-    return taint.safe_for, taint.resolved, next((t.checked_at for t in taints if t.checked_at), None)
+    return {
+        "safe_for": taint.safe_for,
+        "resolved": taint.resolved,
+        # If only some exits are checked it is still reported, but point the reader to the check.
+        "checked_at": next((t.checked_at for t in taints if t.checked_at), None),
+        "picks_for": taint.picks_for,
+        "picked_at": taint.picked_at,
+    }
 
 
 def _is_generator(helper):

@@ -124,6 +124,13 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **The part people miss:** `startswith` compares letters, not folders. The code has the right steps in the right
   order, and one missing character undoes it.
 
+### 11: The list anyone can add to
+
+- **Bug:** `read_note` only accepts names in `KNOWN_NOTES`. But another tool, `register_note`, adds any name to it.
+- **Attack:** two calls. First register `../private.txt`, then read it.
+- **Fix:** check the path as well. Being on the list is not enough.
+- **The part people miss:** each tool looks reasonable alone. A list only protects you if the attacker cannot add to it.
+
 ## 5. How the scanner works
 
 `src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/tools.py` finds the tools,
@@ -153,11 +160,15 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
      *all* of them prove counts (`_proven_by_each_answer()`).
    - **With "or", trust only what both sides prove.** You know one side was true, but not which
      (`_proves_either_way()`).
-9. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
+9. **Separate "is" from "picks".** In `open(name)` the input *is* the path. In `open(FILES[name])` it only picks one, and the
+   path comes from `FILES`. The second is much less likely to be a bug, so it gets low confidence (`_choice()`). It is
+   not hidden, because of pair 11. Only a list written in the code, which nothing changes, counts as proof.
+10. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
 
 If the scanner sees a check it does not understand, it still reports the finding, but with medium confidence
-and the line number of the check. It would rather say "look here" than guess.
+and the line number of the check. It would rather say "look here" than guess. Every downgrade comes with its reason, so
+a person can disagree with it.
 
 ## 6. What the score means
 
@@ -172,7 +183,7 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 10 of 10 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 11 of 11 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
 [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md), where it went from 0 of 5 known bugs to 4 of 5.
 
@@ -204,7 +215,9 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 14. In pair 10, which single character is missing, and what does it let through?
 15. A scanner flags a bug and also flags the fixed version. What does that say about the first alert?
 16. Why did the scanner have to be frozen before the fresh test?
-17. Someone says "100% precision, impressive". What is the honest reply?
+17. In pair 11 the input must be on a list. Why is that not enough?
+18. Why does the scanner show `open(FILES[name])` with low confidence and not hide it?
+19. Someone says "100% precision, impressive". What is the honest reply?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.
