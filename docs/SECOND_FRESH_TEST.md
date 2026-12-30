@@ -183,9 +183,30 @@ named modules, and lists the other two as blind spots. The `praisonai` and `ppta
 The other two still are: `gemini-bridge` for the reason above, and `flyto-core` because its folder check depends on settings.
 
 **It also reports much more:** 198 lines and not 59, without the fixed versions. Of those, 104 come from `flyto-core`, which had
-none before. We have not judged the new lines, so we do not know how many are real. No earlier finding was lost, in these or in the 28 packages from
+none before. No earlier finding was lost, in these or in the 28 packages from
 the earlier tests.
 
 One cause of false alarms was known: when input went into *one* field of an object, the scanner treated *every* field as input. It now gives
 the other fields low confidence when it can see that only `__init__` sets them. In all 47 packages that moved 12 lines to low, 6 of them from high.
 No line was hidden.
+
+### The new lines, judged
+
+Judged on 2026-12-30 by Claude, by reading the code. Nobody has spot-checked these verdicts either.
+
+| Verdict | First 59 lines | 139 new lines | All 198 | High confidence, now |
+|---|---|---|---|---|
+| Real mistake | 11 | 29 | 40 | 17 |
+| Intended access | 13 | 10 | 23 | 9 |
+| Under review | 13 | 42 | 55 | 26 |
+| False alarm | 22 | 58 | 80 | **5** |
+| Total | 59 | 139 | 198 | 57 |
+
+- **The extra lines were worth having.** The number of real mistakes went from 11 to 40. The share that is real hardly moved, from 19% to 20%.
+- **Few high-confidence lines are false alarms:** 5 of 57. But only 17 are confirmed as real, so it would still miss that pass mark.
+- **One function causes half of the false alarms.** In 41 of 80, `flyto-core` does confine the path, in a helper that only checks if a folder is
+  set. One always is, but the scanner cannot tell, so it says medium confidence.
+- **It was right for the wrong reason 9 times.** The code checks a URL and then follows redirects without checking again. The scanner flagged the right line, but
+  said that input chooses the host.
+- **A finding that disappears is not always a fix understood.** Those 9 lines are gone in the fixed version because the scanner does not know the new
+  function. We looked up 5 of them, and all 5 are listed as blind spots.
