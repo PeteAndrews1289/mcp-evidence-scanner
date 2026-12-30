@@ -3,7 +3,7 @@
 The [first fresh test](FRESH_TEST.md) was used to improve the scanner, so better scores on those servers prove little. This
 test uses servers it has never scanned, and says in advance what counts as good enough.
 
-**Status: planned.** The predictions are in. Nothing has been downloaded or scanned.
+**Result: it did not pass.** It found 5 of 10 known bugs, and the mark was 8.
 
 ## Rules
 
@@ -94,3 +94,74 @@ the most likely miss. For that question, Claude had described each bug and given
 | Fixed versions that no longer report the bug, out of 4 | All 4 | 2 |
 | Which known bug is most likely to be missed, and why? | `wireshark-mcp`, because it gives the folder to another program, which then writes the files | `flyto-core`, because one tool looks up which of hundreds of modules to run |
 | Will the scanner pass? | Yes | No, narrowly: too few known bugs and fixed versions |
+
+## Results
+
+Run on 2026-12-29 with the scanner as frozen. Claude judged every finding by reading the code, and nobody has spot-checked
+those verdicts yet.
+
+| Question | Pass mark | Result | Passed? |
+|---|---|---|---|
+| Does it find known bugs? | 8 of 10 | 5, and one more partly | **No** |
+| Can high confidence be trusted? | Half are real mistakes | 5 of 32 | **No** |
+| Does it notice when a bug is fixed? | 3 of 4 | 0 of the 1 it could be tested on | **No** |
+
+### Known bugs
+
+| Package | Found? | Notes |
+|---|---|---|
+| `notes-mcp` | Yes | Read, write and delete, all with high confidence |
+| `auto-favicon` | Yes | The exact line, high confidence |
+| `gemini-bridge` | Yes | The exact lines. The path it shows starts from the wrong input, `directory` and not `files` |
+| `mkdocs-mcp-plugin` | Yes | Both tools the advisory names |
+| `terminal-controller` | Yes | The exact lines |
+| `kaggle-mcp` | Partly | Right tool and right cause, but it flagged opening the download and not the folder it creates or unpacks into |
+| `pptagent` | No | Listed `self.empty_prs.save()` as a blind spot. It did flag a different published bug in the same server |
+| `wireshark-mcp` | No | Did not recognize how this tool is registered, and said so |
+| `praisonai` | No | **Found no tools at all.** The project has its own `@register_tool` |
+| `flyto-core` | No | **Found no tools at all.** The project handles the MCP messages itself |
+
+**The biggest problem comes before the analysis.** Three of the four missed bugs, and all of `mcp-clickhouse`, are in tools the scanner never
+found. In each case it said the scan was incomplete, so none of them looked safe.
+
+### Findings
+
+High confidence is counted without the fixed versions, which are mostly the same code again. The scan reported 86 lines in all 19 files.
+
+| Verdict | All lines | Without the fixed versions | High confidence |
+|---|---|---|---|
+| Real mistake | 11 | 11 | 5 |
+| Intended access | 23 | 13 | 9 |
+| Under review | 26 | 13 | 12 |
+| False alarm | 26 | 22 | **6** |
+| Total | 86 | 59 | 32 |
+
+- **High confidence is much better than it was, but still fails.** In the first fresh test, 20 of 21 high-confidence lines were false
+  alarms. Here it is 6 of 32. What drags it down now is access the tool is *meant* to have, such as a converter that opens the file you name.
+- If all 12 lines under review turned out to be real, that would be 17 of 32 and a narrow pass. The rule was that they do not count.
+- **One package gives 24 of the 32 high-confidence lines,** so this number says a lot about that package and little about the others.
+- The most popular servers gave few alarms. Two had none at all, though for `mcp-clickhouse` that is because no tools were found.
+
+### Fixed versions
+
+This pass mark was badly worded. The bug has to be reported in the old version before its disappearance means anything.
+
+| Package | Reported before? | Reported after the fix? |
+|---|---|---|
+| `gemini-bridge` | Yes | Yes. The fix keeps files inside `directory`, but the caller chooses `directory` too, so any file can still be reached. We think reporting it is right, though it counts as not recognized |
+| `pptagent` | No | Cannot tell. It does recognize the fix for the other published bug |
+| `praisonai`, `flyto-core` | No | Cannot tell |
+
+Read literally, three of the four fixed versions no longer report the bug, which would be a pass. We do not count that.
+
+### Predictions against results
+
+| Question | peteandrews1289 | Claude | Result |
+|---|---|---|---|
+| Known bugs found | 8 | 7 | 5, and one partly |
+| High-confidence lines | Mostly real | 12, of which 7 real | 32, of which 5 real |
+| Fixes recognized | All 4 | 2 | 0, with only 1 testable |
+| Most likely missed | `wireshark-mcp` | `flyto-core` | Both were missed |
+| Pass? | Yes | No, narrowly | No, and not narrowly |
+
+Both of us were too optimistic. Improving on the servers we had already studied told us less than we thought about new ones.
