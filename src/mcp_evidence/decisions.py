@@ -22,6 +22,8 @@ VERDICTS = {
     "real": "this needs fixing",  # stays in the list of findings
 }
 FIELDS = {"date", "verdict", "reason", "rule", "file", "line", "code", "fingerprint"}
+# A review of a whole function, made by reviews.py and kept in the same log.
+REVIEW_FIELDS = {"date", "verdict", "reason", "rule", "file", "function", "input", "makes_safe", "fingerprint"}
 
 
 class DecisionError(Exception):
@@ -37,6 +39,10 @@ class Finding:
     file: str
     line: int
     reports: list[Report]
+
+    @property
+    def place(self):
+        return self.rule, self.file, self.line
 
     @property
     def best(self):
@@ -95,16 +101,24 @@ def read(path: Path) -> list[dict]:
             decision = json.loads(line)
         except ValueError:
             decision = None
-        if not isinstance(decision, dict) or not FIELDS <= decision.keys() or decision["verdict"] not in VERDICTS:
+        if not isinstance(decision, dict) or not _is_complete(decision):
             raise DecisionError(f"{path} line {number} is not a decision")
         decisions.append(decision)
     return decisions
+
+
+def _is_complete(entry):
+    if "function" in entry:
+        return REVIEW_FIELDS <= entry.keys() and entry["verdict"] in ("works", "broken")
+    return FIELDS <= entry.keys() and entry["verdict"] in VERDICTS
 
 
 def look_up(decisions, finding, project):
     """Return (the latest decision about this line, whether it still holds), or (None, False)."""
     fingerprint, earlier = finding.fingerprint(project), None
     for decision in reversed(decisions):
+        if "function" in decision:
+            continue
         if (decision["rule"], decision["file"]) != (finding.rule, finding.file):
             continue
         if decision["line"] == finding.line and decision["fingerprint"] == fingerprint:
@@ -130,5 +144,9 @@ def record(path: Path, finding, project, verdict, reason):
         "scanner_said": finding.best.why,
         "fingerprint": finding.fingerprint(project),
     }
+    append(path, decision)
+
+
+def append(path: Path, entry):
     with path.open("a", encoding="utf-8", newline="\n") as file:
-        file.write(json.dumps(decision) + "\n")
+        file.write(json.dumps(entry) + "\n")

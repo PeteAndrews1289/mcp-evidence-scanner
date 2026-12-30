@@ -106,13 +106,16 @@ class ScanResult:
     unknown_tools: list[BlindSpot] = field(default_factory=list)  # tools registered in a way we do not know
     unknown_calls: list[BlindSpot] = field(default_factory=list)  # calls that took tool input out of sight
     assumed_harmless: list[BlindSpot] = field(default_factory=list)  # x.get(): a dict, or the project's own get()?
+    trusted: dict[str, set[tuple[str, str]]] = field(default_factory=dict)  # reviewed functions that each tool relied on
+    not_covered: dict[tuple[str, str], set[BlindSpot]] = field(default_factory=dict)  # calls that a review says nothing about
 
     @property
     def has_blind_spots(self):
         return not self.tools or bool(self.unknown_tools or self.unknown_calls)
 
 
-def scan_project(project: Project) -> ScanResult:
+def scan_project(project: Project, reviewed=None) -> ScanResult:
+    """`reviewed` maps functions to what a person said about them. See reviews.py."""
     result, classes = ScanResult(), Classes(project)
     finder, seen, unknown_calls, assumed_harmless = ToolFinder(classes), set(), set(), set()
 
@@ -121,7 +124,7 @@ def scan_project(project: Project) -> ScanResult:
         if key in seen:
             return None
         seen.add(key)
-        walk = _ToolScan(classes, tool)
+        walk = _ToolScan(classes, tool, reviewed or {}, result)
         walk.run()
         for report in walk.reports:
             report.files = sorted(walk.files)
@@ -172,8 +175,9 @@ def scan_source(source: str) -> list[Report]:
 class _ToolScan:
     """Walks one tool. `state` maps variable names to Taint; a missing name is untainted."""
 
-    def __init__(self, classes, tool):
+    def __init__(self, classes, tool, reviewed, result):
         self.classes, self.tool = classes, tool
+        self.reviewed, self.result = reviewed, result
         self.name = tool.name  # changes inside `if name == "read_note":` in a handler for every tool
         self.names_seen = set()
         self.looks_up_functions = False  # it runs a function that it picked at runtime
@@ -885,7 +889,38 @@ class _ToolScan:
             self.module, self.aliases, self.types, self.exits, self.returned, self.answers = caller
             self.depth -= 1
             self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers, bool(exits), clean
-        return inside, self.followed[key]
+        proof = self.followed[key]
+        for review in self.reviewed.get(helper, ()) if inside else ():
+            proof = self._trust(review, target, call, inside, proof)
+        return inside, proof
+
+    def _trust(self, review, target, call, inside, proof):
+        """Add what a person said about this helper, but only if the call is the kind they were asked about."""
+        given = {param.arg if param else None for param, value in _pair_arguments(target, call) if value is not target.receiver}
+        unpacked = any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
+        name, function = review["input"], (review["file"], review["function"])
+        if given != {name} or inside.keys() != {name} or unpacked:
+            # check(path, folder) depends on the folder too, and nobody has said that this folder is a good one.
+            spot = BlindSpot(self.module.path, call.lineno, f"{ast.unparse(call.func)}()")
+            self.result.not_covered.setdefault(function, set()).add(spot)
+            return proof
+        self.result.trusted.setdefault(self.name, set()).add(function)
+        proven, returned, *rest = proof
+
+        def safe(resolved):
+            return {review["rule"]} if review["rule"] != FILE else {FILE, AS_IS} if resolved else {AS_IS}
+
+        if review["makes_safe"] == "input":
+            safe_for, checked_at = proven.get(name, (inside[name].safe_for, inside[name].checked_at))
+            proven = proven | {name: (safe_for | safe(inside[name].resolved), checked_at)}
+        else:
+            nothing = {
+                "safe_for": frozenset(), "resolved": False, "checked_at": None, "unlikely_for": frozenset(),
+                "unlikely_why": None, "clean_fields": frozenset(),
+            }
+            returned = returned or nothing
+            returned = returned | {"safe_for": returned["safe_for"] | safe(returned["resolved"])}
+        return proven, returned, *rest
 
     def _returned_by_helper(self, call, state, awaited):
         """For `checked_path(name)`: the taint of what comes back, or None if we cannot tell."""

@@ -24,6 +24,7 @@ class Module:
     classes: dict[str, ast.ClassDef]  # top-level classes
     instances: dict[str, ast.Call]  # top-level objects, e.g. {"store": the call NoteStore()}
     fixed_lists: dict[str, ast.expr]  # top-level lists of plain values that nothing in the project changes
+    imports: set[str]  # everything it imports, e.g. {"notes.store.load"}
     renames: dict[str, ast.expr]  # second names, e.g. {"Client": WiresharkClient} after `Client = WiresharkClient`
 
 
@@ -72,6 +73,14 @@ class Project:
         # In a "src/notes/store.py" layout, code still says "import notes.store".
         matches = self._endings.get(name, [])
         return matches[0] if len(matches) == 1 else None
+
+    def imported_by(self, module: Module) -> list[Module]:
+        """Every project file that this one imports. If a name could mean several files, return them all."""
+        found = []
+        for name in module.imports:
+            for key in (name, name.rpartition(".")[0]):  # "notes.store.load" is load, in notes.store
+                found += [self.modules[key]] if key in self.modules else self._endings.get(key, [])
+        return found
 
     def find(self, dotted: str, kind: str):
         """Turn "notes.store.load" into (module, function), or None if it is not in this project.
@@ -134,8 +143,10 @@ def _parse(path, source):
         for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
         if isinstance(target, ast.Name)
     }
-    lines = source.splitlines()
-    return Module(path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances, fixed_lists, renames)
+    lines, imports = source.splitlines(), _imported(tree, package)
+    return Module(
+        path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances, fixed_lists, imports, renames
+    )
 
 
 def is_fixed_list(node):
@@ -179,12 +190,26 @@ def _imports(tree, package):
                     top = item.name.split(".")[0]
                     aliases[top] = top
         elif isinstance(node, ast.ImportFrom):
-            # "from .store import load": one dot is this package, each extra dot is one level up.
-            start = package[: len(package) - (node.level - 1)] if node.level else []
-            source = [*start, node.module] if node.module else start
             for item in node.names:
-                aliases[item.asname or item.name] = ".".join([*source, item.name])
+                aliases[item.asname or item.name] = _source(node, package, item)
     return aliases
+
+
+def _source(node, package, item):
+    # "from .store import load": one dot is this package, each extra dot is one level up.
+    start = package[: len(package) - (node.level - 1)] if node.level else []
+    return ".".join([*start, *([node.module] if node.module else []), item.name])
+
+
+def _imported(tree, package):
+    """Unlike _imports(), this keeps every import, even if two of them set the same name."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found |= {item.name for item in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            found |= {_source(node, package, item) for item in node.names}
+    return found
 
 
 def _second_names(tree, taken):

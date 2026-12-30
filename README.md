@@ -65,6 +65,24 @@ from counting, but it is still listed with your reason.
 - **You have to name the file every time.** If the scanner looked for one by itself, a server could ship a file that
   dismisses its own vulnerabilities. Keep the log outside the server's folder, with one log per server.
 
+### Reviewing a checking function
+
+Sometimes many findings depend on one function that the scanner cannot judge. Read it once and record what you concluded:
+
+```powershell
+.\.venv\Scripts\mcp-evidence.exe review path\to\server utils.py:check_path --input path --makes-safe return --rule file-path --verdict works --reason "The folder is always set" --decisions my-decisions.jsonl
+```
+
+- **`--makes-safe`** says what can be trusted: `return` for the value it gives back, or `input` if it raises an error on bad input.
+- **Settled is not hidden.** Every line it settles is still listed, under your reason, but no longer counts.
+- **It only covers calls like the one you judged.** If the code passes anything besides `--input`, or changes the value afterwards, the finding stays.
+- **A changed function is a new function.** The review ends if its file, or any project file it imports, changes. A method can depend on code
+  anywhere, so its review ends when anything in the project changes.
+- `--verdict broken` records that a check can be bypassed. The latest review counts, and a line you called `real` stays.
+- **URL checks cannot be reviewed.** The check can be right and the code can still follow a redirect past it, so a review could hide a real bug.
+
+In one real package, `flyto-core` 2.26.7, a single review settled 40 of 104 findings. In 2.26.8 the file had changed, so all of them came back.
+
 ## Current score
 
 | | Our own servers | Real servers it had never seen |
@@ -115,7 +133,9 @@ MCP client: the attack must work on the first and fail on the second.
 - **Grouping by cause is a judgement too.** Lines are grouped by where their value was put together. One group can still need
   several fixes, and one mistake can be split over several groups. The group names the place, so you can check it.
 - **It only knows the dangerous calls listed in `sinks.py`.** Others that receive tool input are listed as blind spots.
-- A decision is not reopened by a change in a file that the input never passed through, such as a settings file.
+- A decision about a line is not reopened by a change in a file that the input never passed through, such as a settings file.
+- Neither decisions nor reviews notice a change in an installed package or in the settings of the computer it runs on.
+- A function that answers yes or no, has a decorator or uses `yield` cannot be covered by a review.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot, including when the input is inside the
   object, as in `make(path).save()`.

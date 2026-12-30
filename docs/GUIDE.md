@@ -144,7 +144,7 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 `src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/tools.py` finds the tools,
 `src/mcp_evidence/classes.py` works out what each object is, `src/mcp_evidence/checks.py` recognizes folder checks, and
 `src/mcp_evidence/scanner.py` does the analysis. `src/mcp_evidence/sinks.py` lists the dangerous calls, and
-`src/mcp_evidence/decisions.py` remembers your verdicts. The technique is called **taint tracking**.
+`src/mcp_evidence/decisions.py` remembers your verdicts, and `src/mcp_evidence/reviews.py` your reviews of checking functions. The technique is called **taint tracking**.
 
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
 2. **Find the tools.** Look for functions decorated with `@something.tool()`, and for the other ways to register one.
@@ -219,6 +219,18 @@ reason. The danger is the opposite mistake: a dismissed finding that later becom
 3. **A reason is required,** and nothing is ever removed from the log. That makes it possible to check the judgements later.
 4. **The server under test has no say.** The scanner never picks up a decisions file by itself.
 
+### Reviewing one function
+
+In `flyto-core`, about 40 false alarms depended on one path check. It skips the check if no folder is set. A person can see that one is always
+set, but the scanner cannot. So `review` lets you judge that function once. This gives one judgement a lot of power, so it is kept on a short leash:
+
+1. **It scans twice,** without your reviews and then with them. The difference is what they settle. That way the scanner always knows exactly which
+   lines to show as settled, and none can quietly vanish.
+2. **It covers what you judged and no more.** `check(path)` can be safe while `check(path, folder)` is not, because someone else chose the folder.
+3. **A changed function is a new function.** The fingerprint also covers the files it imports, because a check can break without being edited. If
+   `check()` asks `settings.py` for the folder, a change there matters just as much.
+4. **It cannot be used for URLs yet.** A URL check can be correct and still be bypassed by a redirect, which happens *after* the check.
+
 ## 6. What the score means
 
 - **Precision:** of everything reported, how much was real? Low precision means people start ignoring the tool.
@@ -282,6 +294,7 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 25. Why does an `assert` that checks the folder get low confidence, and not count as proof?
 26. `Writer(topic, "out.txt")` opens `self.out`. Why list that at all, if the input only went into `topic`?
 27. Why is a list of 12,000 blind spots almost as bad as no list?
+28. You reviewed `check()` and nobody edited it. Why might the scanner still ask you to look again?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

@@ -1,11 +1,12 @@
-"""Command line: `scan` reports on a server, `decide` records your verdict, `evaluate` scores the scanner itself."""
+"""Command line: `scan` reports on a server, `decide` records your verdict on a line and `review` on a checking function,
+and `evaluate` scores the scanner itself."""
 
 import argparse
 import sys
 from collections import Counter
 from pathlib import Path
 
-from . import decisions
+from . import decisions, reviews
 from .evaluate import evaluate
 from .project import Project
 from .scanner import scan_project
@@ -28,7 +29,8 @@ def read_target(target: Path) -> Project | None:
 def scan_command(target: Path, log: Path | None = None) -> int:
     """Exit code: 0 nothing found, 1 vulnerabilities, 2 a file could not be scanned, 3 blind spots.
 
-    Findings that a person has dismissed do not count, but they are still listed.
+    Findings that a person has dismissed, or that a function they reviewed takes care of, do not count.
+    They are still listed.
     """
     project = read_target(target)
     if not project:
@@ -40,7 +42,13 @@ def scan_command(target: Path, log: Path | None = None) -> int:
         print(f"No decisions yet in {log}\n")
 
     result = scan_project(project)
-    capabilities, open_findings, dismissed, notes = [], [], [], {}
+    functions = reviews.latest(known)
+    same_code = [review for review in functions if reviews.still_holds(review, project)]
+    working = [review for review in same_code if review["verdict"] == "works"]
+    # Scan with and without the reviews. The difference is what they settle, so nothing can disappear unnoticed.
+    second = reviews.scan(project, working) if working else result
+    remaining = {finding.place: finding for finding in decisions.group(second.reports) if finding.kind == "vulnerability"}
+    capabilities, open_findings, dismissed, settled, notes = [], [], [], {}, {}
     for finding in decisions.group(result.reports):
         if finding.kind == "capability":
             capabilities.append(finding)
@@ -49,10 +57,16 @@ def scan_command(target: Path, log: Path | None = None) -> int:
         if holds and decision["verdict"] != "real":
             dismissed.append((finding, decision))
             continue
+        if finding.place not in remaining and not holds:  # if you called this very line real, that wins
+            used = set().union(*(second.trusted.get(tool, ()) for tool in finding.tools))
+            settled.setdefault((finding.rule, tuple(sorted(used))), []).append(finding)
+            continue
+        finding = remaining.get(finding.place, finding)
         open_findings.append(finding)
         if decision:
             said = "you said" if holds else "LOOK AGAIN, the code has changed since you said"
             notes[id(finding)] = f"{said}: {describe(decision)}"
+    open_findings.sort(key=lambda finding: decisions.CONFIDENCE.index(finding.best.confidence))
     causes = decisions.by_cause(open_findings)
     for findings in causes:
         print_cause(findings, notes)
@@ -61,6 +75,8 @@ def scan_command(target: Path, log: Path | None = None) -> int:
     for finding, decision in dismissed:
         level = finding.best.confidence
         print(f"dismissed {finding.rule} in {finding.file}:{finding.line} (confidence: {level}): {describe(decision)}")
+    print_settled(settled)
+    print_reviews(functions, same_code, second)
     for path, error in project.unreadable.items():
         print(f"NOT SCANNED {path}: {error}")
 
@@ -72,6 +88,7 @@ def scan_command(target: Path, log: Path | None = None) -> int:
         f"\nFiles: {files}. Tools found: {result.tools}. Vulnerabilities: {vulnerabilities}{f' ({split})' if split else ''}."
         + (f" Separate causes: {len(causes)}." if len(causes) < vulnerabilities else "")
         + (f" Dismissed by you: {len(dismissed)}." if dismissed else "")
+        + (f" Settled by functions you reviewed: {sum(map(len, settled.values()))}." if settled else "")
     )
     print_blind_spots(result, len(project.unreadable))
     print_assumptions(result.assumed_harmless)
@@ -104,6 +121,35 @@ def print_cause(findings, notes):
             print(f"      {notes[id(finding)]}")
 
 
+def print_settled(settled):
+    for (rule, functions), findings in settled.items():
+        names = " or ".join(f"{file}:{name}" for file, name in functions)
+        print(f"settled {rule}, {len(findings)} line{'s' if len(findings) > 1 else ''}, by your review of {names}:")
+        for finding in findings:
+            print(f"    {finding.file}:{finding.line} ({finding.best.confidence}, {name_tools(finding)}): {finding.best.code}")
+
+
+def print_reviews(functions, same_code, second):
+    """Say where every review stands, including the ones that no longer do anything."""
+    used = set().union(*second.trusted.values())
+    for review in functions:
+        name = f"{review['file']}:{review['function']}"
+        if review not in same_code:
+            print(f"LOOK AGAIN at {name}. Its code has changed, so your review no longer counts: {describe(review)}")
+            continue
+        print(f"reviewed {name} for {review['rule']}: {describe(review)}")
+        if review["verdict"] != "works":
+            continue
+        key = review["file"], review["function"]
+        if key not in used:
+            print("  No call is covered by this review.")
+        skipped = sorted(second.not_covered.get(key, ()), key=lambda spot: (spot.file, spot.line))
+        if skipped:
+            places = ", ".join(f"{spot.file}:{spot.line}" for spot in skipped[:SHOW_AT_MOST])
+            more = f" and {len(skipped) - SHOW_AT_MOST} more" if len(skipped) > SHOW_AT_MOST else ""
+            print(f"  Not covered, because the call passes something other than just {review['input']}: {places}{more}")
+
+
 def name_tools(finding):
     tools = finding.tools
     return f"tool {tools[0]}" + (f" and {len(tools) - 1} more" if len(tools) > 1 else "")
@@ -129,6 +175,21 @@ def decide_command(target: Path, place: str, verdict: str, reason: str, log: Pat
         return 2
     decisions.record(log, matches[0], project, verdict, reason)
     print(f"Recorded in {log}: {place} is {verdict} ({decisions.VERDICTS[verdict]})")
+    return 0
+
+
+def review_command(target: Path, place: str, log: Path, **answers) -> int:
+    """Record what you concluded about one checking function."""
+    project = read_target(target)
+    if not project:
+        return 2
+    if log.exists():
+        decisions.read(log)  # do not add to a damaged log
+    file, _, name = place.replace("\\", "/").rpartition(":")
+    review = reviews.make(project, file, name, **answers)
+    reviews.record(log, review)
+    print(f"Recorded in {log}: {place} {review['verdict']} ({reviews.VERDICTS[review['verdict']]})")
+    print("Scan again to see which findings this settles.")
     return 0
 
 
@@ -195,6 +256,18 @@ def main() -> int:
     decide.add_argument("--reason", required=True)
     decide.add_argument("--decisions", type=Path, metavar="FILE", required=True)
     decide.add_argument("--rule", help="needed if one line has several findings")
+    review = commands.add_parser("review", help="record what you concluded about a checking function, and why")
+    review.add_argument("target", type=Path)
+    review.add_argument("place", help="the function, such as utils.py:check_path or store.py:Store.check_path")
+    review.add_argument("--input", required=True, help="the parameter that receives tool input")
+    review.add_argument(
+        "--makes-safe", required=True, choices=["return", "input"],
+        help="return: use what the function returns. input: the function raises an error if the input is bad",
+    )
+    review.add_argument("--rule", required=True, choices=reviews.RULES)
+    review.add_argument("--verdict", required=True, choices=reviews.VERDICTS)
+    review.add_argument("--reason", required=True)
+    review.add_argument("--decisions", type=Path, metavar="FILE", required=True)
     commands.add_parser("evaluate", help="score against a labelled corpus").add_argument("corpus", type=Path)
     args = parser.parse_args()
     try:
@@ -202,6 +275,11 @@ def main() -> int:
             return scan_command(args.target, args.decisions)
         if args.command == "decide":
             return decide_command(args.target, args.place, args.verdict, args.reason, args.decisions, args.rule)
+        if args.command == "review":
+            return review_command(
+                args.target, args.place, args.decisions, given=args.input, makes_safe=args.makes_safe, rule=args.rule,
+                verdict=args.verdict, reason=args.reason,
+            )
         return evaluate_command(args.corpus)
     except (decisions.DecisionError, OSError) as error:
         print(error, file=sys.stderr)
