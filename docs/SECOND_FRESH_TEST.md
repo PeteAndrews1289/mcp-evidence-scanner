@@ -165,3 +165,25 @@ Read literally, three of the four fixed versions no longer report the bug, which
 | Pass? | Yes | No, narrowly | No, and not narrowly |
 
 Both of us were too optimistic. Improving on the servers we had already studied told us less than we thought about new ones.
+
+## What we changed afterwards
+
+**The score above stands.** These servers have now been used to improve the scanner, so a better result on them proves little. A third
+test needs new servers.
+
+| Change | Why |
+|---|---|
+| Find tools registered in more ways, including by the project's own code | Three missed servers |
+| Follow second names, as in `Client = WiresharkClient`, and functions inside functions | `wireshark-mcp`, `mcp-clickhouse`, `praisonai` |
+| Report making, listing and unpacking into a folder that input chooses | `kaggle-mcp`, `pptagent`, `wireshark-mcp`, `notes-mcp` |
+| Treat `assert` as a check, but with low confidence | It works, except that Python skips every `assert` when run with `-O` |
+
+On the same servers, it now finds at least one dangerous call named in the advisory for all 10 known bugs. In `flyto-core` it finds two of the four
+named modules, and lists the other two as blind spots. The `praisonai` and `pptagent` bugs are no longer reported in their fixed versions.
+The other two still are: `gemini-bridge` for the reason above, and `flyto-core` because its folder check depends on settings.
+
+**It also reports much more:** 198 lines and not 59, without the fixed versions. Of those, 104 come from `flyto-core`, which had
+none before. We have not judged the new lines, so we do not know how many are real. No earlier finding was lost, in these or in the 28 packages from
+the earlier tests.
+
+One cause of false alarms is known and not fixed. When input goes into *one* field of an object, the scanner treats *every* field as input.

@@ -149,6 +149,8 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
 2. **Find the tools.** Look for functions decorated with `@something.tool()`, and for the other ways to register one.
    For a handler that runs every tool, `if name == "read_note"` or a lookup table shows which tool is which.
+   **A tool that is never found is never checked,** however good the rest is. That caused three of the four bugs missed in the second
+   fresh test, where projects had written their own way of registering tools.
 3. **Mark the inputs as tainted.** Types such as `int` are skipped, because the MCP SDK rejects anything else.
 4. **Follow the taint.** In `command = f"git log {branch}"`, `branch` is tainted, so `command` is too.
 5. **Look for sinks.** A sink is a dangerous call. Tainted value plus sink equals a finding.
@@ -176,6 +178,9 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
    not hidden, because of pair 11. Only a list written in the code, which nothing changes, counts as proof.
 10. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
+
+**What about `assert`?** `assert path.is_relative_to(folder)` does stop a bad path. But Python skips every `assert` when it runs
+with `-O`, so the check can vanish without the code changing. The scanner reports it with low confidence and says why.
 
 If the scanner sees a check it does not understand, it still reports the finding, but with medium confidence
 and the line number of the check. It would rather say "look here" than guess. Every downgrade comes with its reason, so
@@ -230,6 +235,9 @@ being tested on questions you have already seen. An honest new score needs new s
 [FRESH_TEST.md](FRESH_TEST.md) is: list, predictions and scanner all fixed before looking. It found 4 of 5 known bugs, one
 only partly, but most of its findings were false alarms.
 
+We improved it and froze it again for [SECOND_FRESH_TEST.md](SECOND_FRESH_TEST.md), with pass marks set beforehand. It failed: 5 of 10 known bugs, and one
+partly. On the servers we had studied it looked much better than that, which is exactly why new ones were needed.
+
 **Always test the fixed version too.** In the fresh test the scanner flagged the bugs, and then flagged them again after they
 were fixed. So it was right for the wrong reason: it saw input reach a file, not that a check was missing.
 
@@ -263,6 +271,9 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 21. Why does the scanner not look for a decisions file inside the server's folder?
 22. Someone says "100% precision, impressive". What is the honest reply?
 23. Two findings both pass through `clean(name)`. Why does that not prove they have the same cause?
+
+24. The scanner finds 0 tools in a server and reports 0 vulnerabilities. What does that tell you?
+25. Why does an `assert` that checks the folder get low confidence, and not count as proof?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

@@ -15,11 +15,12 @@ from functools import reduce
 from typing import NamedTuple
 
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
-from .classes import MIXED, Classes
+from .classes import MIXED, Classes, Target
 from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, leading_text
 from .sinks import (
-    ALWAYS_SHELL, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS, MEMORY_FILES,
-    NEVER_RETURNS, OPENS_FILE, PATH_METHODS, RUNS_IN_THREAD, SHELL, SHELL_IF_ASKED, URL,
+    ALWAYS_SHELL, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, FOLDER_FUNCTIONS, HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS,
+    MAKES_FOLDER, MEMORY_FILES, NEVER_RETURNS, OPENS_FILE, PATH_METHODS, PATH_METHODS_IF_INPUT, RUNS_IN_THREAD, SHELL,
+    SHELL_IF_ASKED, URL,
 )
 from .tools import BlindSpot, ToolFinder
 
@@ -122,22 +123,32 @@ def scan_project(project: Project) -> ScanResult:
         unknown_calls.update(walk.unknown_calls)
         return walk
 
-    handlers = []
+    handlers, found = [], []
     for module in project.modules.values():
         tools, unknown = finder.find(module)
+        found += tools
         result.unknown_tools += unknown
-        for tool in tools:
-            walk = scan(tool)
-            if walk and tool.handles_all:
-                handlers.append(walk)
-            elif walk:
-                result.tools += 1
+    own_way = all(tool.last_resort for tool in found)  # the project answers MCP messages without the SDK
+    for tool in found:
+        walk = scan(tool) if own_way or not tool.last_resort else None
+        if walk and tool.handles_all:
+            handlers.append(walk)
+        elif walk:
+            result.tools += 1
 
     # A handler that looks up which function to run: find the functions it could be choosing from.
-    listed = 0
+    listed, options = 0, []
     if any(walk.looks_up_functions for walk in handlers):
-        for module in project.modules.values():
-            listed += sum(scan(tool) is not None for tool in finder.tables(module))
+        if own_way:
+            for module in project.modules.values():
+                tools, unknown = finder.marked(module)
+                options += tools
+                result.unknown_tools += unknown
+        if not options:
+            options = [tool for module in project.modules.values() for tool in finder.tables(module)]
+    if result.unknown_tools:  # a registration may take its functions from a list
+        options += [tool for module in project.modules.values() for tool in finder.pairs(module)]
+    listed += sum(scan(tool) is not None for tool in options)
     result.tools += listed + sum(len(walk.names_seen) or (0 if listed else 1) for walk in handlers)
 
     result.reports.sort(key=lambda report: (report.file, report.line, report.tool))
@@ -264,6 +275,8 @@ class _ToolScan:
             return finished if after is not None else None
 
         self._check_calls(stmt, state)
+        if isinstance(stmt, ast.Assert):
+            return self._assert(stmt, state)
         self._add_to_collections(stmt, state)
         if self._never_returns(stmt, state):
             return None
@@ -289,6 +302,19 @@ class _ToolScan:
         call = getattr(stmt, "value", None)
         if isinstance(call, ast.Call) and getattr(call.func, "attr", None) == "relative_to":
             self._note_check(call.func.value, stmt.lineno, state)  # it can stop the tool, whether or not we trust it
+        return state
+
+    def _assert(self, stmt, state):
+        """An assert does stop bad input, but only until someone runs Python with -O. So report it, with low confidence."""
+        why = (
+            f"The assert at {self._where(stmt.lineno)} blocks this, but Python skips every assert when it runs with -O. "
+            "Raising an error instead would always work."
+        )
+        for name, after in self._learn(stmt.test, True, state).items():
+            proven = after.safe_for - state[name].safe_for
+            if proven:
+                rules = proven | ({FILE} if AS_IS in proven else set())
+                state[name] = replace(_unlikely(state[name], rules & WHY.keys(), why), unlikely_why=why)
         return state
 
     def _never_returns(self, stmt, state):
@@ -721,7 +747,8 @@ class _ToolScan:
 
     def _destination(self, call, state):
         """Return (sink, target): what a call does, or which function in the project it goes to."""
-        target = self.classes.target(self.module, call.func, self.types)
+        nearby = self.tool.nearby.get(getattr(call.func, "id", None)) if self.module is self.home else None
+        target = Target(self.home, nearby) if nearby else self.classes.target(self.module, call.func, self.types)
         # Our own store.write_text(x) is a method to follow, not Path.write_text.
         if target and target.receiver:
             return None, target
@@ -855,18 +882,37 @@ class _ToolScan:
             return SHELL, _arguments(call, [(0, "args")]), _asks_for_shell(call)
         if name in FILE_FUNCTIONS:
             return FILE, _arguments(call, FILE_FUNCTIONS[name]), True
+        if name in FOLDER_FUNCTIONS:
+            values = _arguments(call, [(0, FOLDER_FUNCTIONS[name])])
+            if name in MAKES_FOLDER:
+                values = [self._made_for(value) for value in values]
+            return (FILE, values, True) if any(self._taint(value, state) for value in values) else None
         if name in {"urllib.request.urlopen", "urllib.request.urlretrieve"}:
             return URL, _arguments(call, [(0, "url")]), True
         if library in HTTP_LIBRARIES and member in HTTP_VERBS | HTTP_ANY_VERB:
             return URL, _arguments(call, [(1 if member in HTTP_ANY_VERB else 0, "url")]), True
         if isinstance(call.func, ast.Attribute):
             receiver = call.func.value
-            # Many unrelated objects have .open(), so only count it when tool input is involved.
-            if call.func.attr in PATH_METHODS and (call.func.attr != "open" or self._taint(receiver, state)):
+            method = call.func.attr
+            if method == "mkdir":
+                receiver = self._made_for(receiver)
+            if method in PATH_METHODS_IF_INPUT and self._taint(receiver, state):
                 return FILE, [receiver], True
-            if call.func.attr in FILE_WRITERS and call.args and self._taint(call.args[0], state):
-                return FILE, call.args[:1], True
+            if method in PATH_METHODS - PATH_METHODS_IF_INPUT:
+                return FILE, [receiver], True
+            if method in FILE_WRITERS:
+                values = _arguments(call, [(0, FILE_WRITERS[method])])
+                if any(self._taint(value, state) for value in values):
+                    return FILE, values, True
         return None
+
+    def _made_for(self, folder):
+        """`path.parent.mkdir()` makes room for `path`, so it is `path` that has to be safe."""
+        if isinstance(folder, ast.Attribute) and folder.attr == "parent":
+            return folder.value
+        if isinstance(folder, ast.Call) and self._full_name(folder.func) == "os.path.dirname" and folder.args:
+            return folder.args[0]
+        return folder
 
     def _report(self, call, rule, values, can_attack, state):
         taints = [self._taint(value, state) for value in values] if can_attack else []

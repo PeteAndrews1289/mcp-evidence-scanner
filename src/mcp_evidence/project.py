@@ -24,6 +24,7 @@ class Module:
     classes: dict[str, ast.ClassDef]  # top-level classes
     instances: dict[str, ast.Call]  # top-level objects, e.g. {"store": the call NoteStore()}
     fixed_lists: dict[str, ast.expr]  # top-level lists of plain values that nothing in the project changes
+    renames: dict[str, ast.expr]  # second names, e.g. {"Client": WiresharkClient} after `Client = WiresharkClient`
 
 
 class Project:
@@ -70,7 +71,7 @@ class Project:
     def find(self, dotted: str, kind: str):
         """Turn "notes.store.load" into (module, function), or None if it is not in this project.
 
-        `kind` says what to look for: "functions", "classes", "instances" or "fixed_lists".
+        `kind` says what to look for: "functions", "classes", "instances", "fixed_lists" or "renames".
         """
         seen = set()
         while dotted not in seen:
@@ -115,6 +116,12 @@ def _parse(path, source):
         if isinstance(target, ast.Name)
     }
     aliases, constants = _imports(tree, package), _string_constants(tree)
+    renames = _second_names(tree, functions.keys() | classes.keys() | aliases.keys())
+    aliases |= {
+        name: full_name(value, aliases)
+        for name, value in renames.items()
+        if isinstance(value, ast.Attribute) and full_name(value, {}).split(".")[0] in aliases
+    }
     fixed_lists = {
         target.id: node.value
         for node in tree.body
@@ -123,7 +130,7 @@ def _parse(path, source):
         if isinstance(target, ast.Name)
     }
     lines = source.splitlines()
-    return Module(path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances, fixed_lists)
+    return Module(path, ".".join(parts), lines, tree, aliases, constants, functions, classes, instances, fixed_lists, renames)
 
 
 def is_fixed_list(node):
@@ -173,6 +180,21 @@ def _imports(tree, package):
             for item in node.names:
                 aliases[item.asname or item.name] = ".".join([*source, item.name])
     return aliases
+
+
+def _second_names(tree, taken):
+    """After `run = queries.run`, the name `run` really is queries.run. Skip names that are ever set again."""
+    times_set = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            times_set[node.id] = times_set.get(node.id, 0) + 1
+    return {
+        target.id: node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and full_name(node.value, {})
+        for target in node.targets
+        if isinstance(target, ast.Name) and times_set[target.id] == 1 and target.id not in taken
+    }
 
 
 def _string_constants(tree):

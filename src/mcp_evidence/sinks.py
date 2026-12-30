@@ -12,6 +12,8 @@ HTTP_CLIENTS = {"Client", "AsyncClient", "Session", "ClientSession"}
 
 # Methods of pathlib.Path, where the path is the object before the dot.
 PATH_METHODS = {"open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink"}
+# Other objects have methods with these names, so they only count when the object holds tool input.
+PATH_METHODS_IF_INPUT = {"open", "mkdir", "rmdir", "touch", "iterdir", "glob", "rglob"}
 
 # Functions that read, write, move or delete a file: {name: the arguments that are paths, as (position, name)}.
 _FIRST = {
@@ -38,8 +40,15 @@ FILE_FUNCTIONS |= {name: [(0, "src"), (1, "dst")] for name in _FIRST_TWO}
 FILE_FUNCTIONS["nbformat.write"] = [(1, "fp")]
 FILE_FUNCTIONS["pandas.read_parquet"] = [(0, "path")]
 
-# Methods with names so specific that we do not need to know the object: frame.to_csv(path).
-FILE_WRITERS = {"to_csv", "to_excel", "to_parquet", "savefig"}
+# Making or listing a folder is too ordinary to mention unless tool input chooses the folder.
+FOLDER_FUNCTIONS = {
+    "os.makedirs": "name", "os.mkdir": "path", "os.rmdir": "path", "os.removedirs": "name",
+    "glob.glob": "pathname", "glob.iglob": "pathname",
+}
+MAKES_FOLDER = {"os.makedirs", "os.mkdir"}
+
+# Methods with names so specific that we do not need to know the object: {frame.to_csv(path): the name of the path}.
+FILE_WRITERS = {"to_csv": "path_or_buf", "to_excel": "excel_writer", "to_parquet": "path", "savefig": "fname", "extractall": "path"}
 
 # After `book = load_workbook(...)`, treat book.save(...) as openpyxl.Workbook.save(...).
 CREATES = {

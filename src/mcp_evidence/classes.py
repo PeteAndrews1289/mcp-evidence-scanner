@@ -39,7 +39,14 @@ class Classes:
 
     # --- Finding things by name
 
-    def named(self, module, expr) -> ClassRef | None:
+    def _second_name(self, module, expr):
+        """If this is only a second name for something, return (the module, what it stands for)."""
+        name = full_name(expr, module.aliases)
+        if name in module.renames:
+            return module, module.renames[name]
+        return self.project.find(name, "renames") if name else None
+
+    def named(self, module, expr, depth=0) -> ClassRef | None:
         """The class that a name such as NoteStore or store.NoteStore refers to."""
         name = full_name(expr, module.aliases)
         if name is None:
@@ -47,7 +54,10 @@ class Classes:
         if name in module.classes:
             return ClassRef(module, module.classes[name])
         found = self.project.find(name, "classes")
-        return ClassRef(*found) if found else None
+        if found:
+            return ClassRef(*found)
+        other = self._second_name(module, expr) if depth < MAX_DEPTH else None
+        return self.named(*other, depth + 1) if other else None
 
     def family(self, owner):
         """The class, then the classes it inherits from."""
@@ -69,7 +79,7 @@ class Classes:
                     return module, item
         return None
 
-    def target(self, module, func, names) -> Target | None:
+    def target(self, module, func, names, depth=0) -> Target | None:
         """Where does calling `func` go? None means it leaves the project, or we cannot tell."""
         if isinstance(func, ast.Attribute):
             owner = self.type_of(module, func.value, names)
@@ -94,7 +104,10 @@ class Classes:
         if name in module.functions:
             return Target(module, module.functions[name])
         found = self.project.find(name, "functions") if name else None
-        return Target(*found) if found else None
+        if found:
+            return Target(*found)
+        other = self._second_name(module, func) if depth < MAX_DEPTH and getattr(func, "id", None) not in names else None
+        return self.target(*other, {}, depth + 1) if other else None
 
     # --- Functions stored in objects: Service(find=find_note) and later self.find(name)
 
@@ -248,6 +261,8 @@ class Classes:
         created = self.named(module, call.func)
         if created:
             return created
+        if full_name(call.func, module.aliases) in {"copy.copy", "copy.deepcopy"} and call.args:
+            return self.type_of(module, call.args[0], names, depth + 1)
         target = self.target(module, call.func, names)
         if not target or not target.function:
             return None

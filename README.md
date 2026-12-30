@@ -40,7 +40,7 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 |---|---|
 | High | Input reaches the dangerous call, and no check was seen |
 | Medium | There is a check, but the scanner cannot tell whether it works |
-| Low | Input chooses the value, but does not seem to be part of it |
+| Low | Probably not a problem, for the reason given. For example, input chooses the value but does not seem to be part of it |
 
 ### Findings that share a cause
 
@@ -67,19 +67,19 @@ from counting, but it is still listed with your reason.
 
 ## Current score
 
-| | Our own servers | Real servers |
+| | Our own servers | Real servers it had never seen |
 |---|---|---|
-| Precision (how many findings were real) | 12 of 12 | 8 of 65, with 26 more under review |
-| Recall (how many real bugs were found) | 12 of 12 | 4 of 5, one of them only partly |
+| Recall (how many known bugs were found) | 12 of 12 | 5 of 10, and one more partly |
+| Precision (how many findings were real) | 12 of 12 | 11 of 59 real mistakes |
+| Precision, high confidence only | Not measured | 5 of 32 real mistakes |
 
-The real servers were ones the scanner had never seen, and it was frozen before we looked. One of the 8 real findings
-is access the tool is *meant* to have. The scanner has improved since, but those servers helped to improve it, so
-the score stays as it was. See [the fresh test](docs/FRESH_TEST.md) for the details, and
+The scanner was frozen before we looked at the real servers, and **it did not pass** the marks we had set beforehand. Of the 59 findings, 13 are access
+the tool is *meant* to have, 13 are under review and 22 are false alarms. It has improved since, but those servers helped to improve it, so
+the score stays as it was. See [the second fresh test](docs/SECOND_FRESH_TEST.md) for the details, and [the first one](docs/FRESH_TEST.md) and
 [the first real-world test](docs/REAL_WORLD_TEST.md) for how it got there.
 
-**Do not rely on this scanner yet.** On real servers most of what it reports is not a real mistake. In the fresh test
-that included most of what it called high confidence. That has improved since, but not on servers that are new to it. It lists what it could not follow, so read that part of the output before trusting a
-result of zero.
+**Do not rely on this scanner yet.** It fully found only half of the known bugs, and most of what it reports is not a real mistake. It lists what it could
+not follow, so read that part of the output before trusting a result of zero.
 
 ## The corpus
 
@@ -118,13 +118,14 @@ MCP client: the attack must work on the first and fail on the second.
 - A decision is not reopened by a change in a file that the input never passed through, such as a settings file.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
   code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
-- Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, and the SDK's low-level `Server`.
-  If it cannot tell which function is being registered, it lists a blind spot. Resources and prompts can take input
+- Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, the SDK's low-level `Server`, and a project's
+  own `register_tool()`. For a project that answers MCP messages without the SDK, it makes a best guess. If it cannot tell which function is being registered, it lists a blind spot. Resources and prompts can take input
   too, but are not checked or listed.
 - It understands helpers that answer yes or no only when the answer comes from a check it knows. Others, such as
   matching an ID against a pattern, get medium confidence.
 - The list of blind spots is not complete either. Calls assumed to be harmless are left out, and some code, such
-  as functions defined inside other functions, is not tracked closely.
+  as a function that uses variables from the function around it, is not tracked closely.
+- When input goes into one field of an object, every field of that object is treated as input. This causes false alarms.
 - It cannot tell a tool that is *meant* to open any file from one that does so by mistake.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
 - It understands two kinds of safety check. One is a folder check after `resolve()` or `os.path.realpath()`, written with

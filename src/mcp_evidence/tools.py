@@ -5,8 +5,11 @@
     server.add_tool(function)               a method
     @server.call_tool()                     one handler that runs every tool
     Server("name", on_call_tool=handler)    the same thing in version 2 of the SDK
+    @register_tool("read_note")             a decorator the project wrote itself
+    if method == "tools/call":              a project that answers MCP messages itself
 
-A handler often looks tools up in a table such as {"read_note": read_note}, so we can read those too.
+A handler often looks tools up in a table such as {"read_note": read_note}, a list of ("read_note", read_note) pairs, or
+functions marked @register("read_note"), so we can read those too.
 Anything that looks like a registration but that we cannot work out is reported as a blind spot.
 """
 
@@ -17,6 +20,7 @@ from .classes import MIXED, Classes, ClassRef
 from .project import FUNCTION, Module
 
 LOOP = (ast.For, ast.AsyncFor)
+CALL_MESSAGE = "tools/call"  # what a client sends to run a tool
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,8 @@ class Tool:
     handles_all: bool = False  # one function that runs every tool
     checked_types: bool = True  # the SDK rejects input that does not match the type hints
     skip_first: bool = False  # the first parameter is supplied by the SDK
+    last_resort: bool = False  # only counts if the project has no tools that are easier to recognize
+    nearby: dict = field(default_factory=dict)  # functions defined in the functions around this one, by name
 
 
 class ToolFinder:
@@ -53,6 +59,19 @@ class ToolFinder:
                 if kinds & {"tool", "call_tool"}:
                     owner = _class_around(module, scopes)
                     tools.append(self._tool(module, node, owner, scopes, all_tools="call_tool" in kinds))
+                elif any(_plain_name(d) == "register_tool" for d in node.decorator_list):
+                    label = next(_label(d) for d in node.decorator_list if _plain_name(d) == "register_tool")
+                    tools.append(self._tool(module, node, _class_around(module, scopes), scopes, label))
+                elif _answers_messages(node):
+                    owner = _class_around(module, scopes)
+                    tools.append(self._tool(module, node, owner, scopes, all_tools=True, last_resort=True))
+            elif isinstance(node, ast.Dict):  # {"tools/call": self.run_tool}
+                for key, value in zip(node.keys, node.values):
+                    if _text(key) == CALL_MESSAGE:
+                        for target in self._functions(module, value, scopes) or []:
+                            tools.append(
+                                self._tool(target.module, target.function, target.owner, (), all_tools=True, last_resort=True)
+                            )
             elif isinstance(node, ast.Call):
                 registered = _registration(node)
                 if not registered:
@@ -90,10 +109,45 @@ class ToolFinder:
                     )
         return tools
 
-    def _tool(self, module, function, owner, scopes, name=None, all_tools=False, checked=True, skip_first=False):
+    def pairs(self, module) -> list[Tool]:
+        """Functions in a list such as [("read_note", read_note), ...], for a registration that loops over one."""
+        tools = []
+        for node, scopes in _walk(module.tree):
+            items = node.elts if isinstance(node, ast.List) else []
+            if not items or not all(isinstance(i, ast.Tuple) and len(i.elts) == 2 and _text(i.elts[0]) for i in items):
+                continue
+            entries = [(_text(item.elts[0]), self._functions(module, item.elts[1], scopes)) for item in items]
+            if all(found for _, found in entries):
+                for name, found in entries:
+                    for target in found:
+                        around = scopes if target.module is module else ()
+                        tools.append(self._tool(target.module, target.function, target.owner, around, name))
+        return tools
+
+    def marked(self, module) -> tuple[list[Tool], list[BlindSpot]]:
+        """Functions marked @register_module("file.copy"), for a project that has its own way of running them."""
+        tools, unknown = [], []
+        for node, scopes in _walk(module.tree):
+            if isinstance(node, (*FUNCTION, ast.ClassDef)):
+                name = next((_label(d) for d in node.decorator_list if _registers(d) and _label(d)), None)
+                if name and isinstance(node, ast.ClassDef):
+                    unknown.append(BlindSpot(module.path, node.lineno, f"class {node.name}"))
+                elif name:
+                    tools.append(self._tool(module, node, _class_around(module, scopes), scopes, name, checked=False))
+        return tools, unknown
+
+    def _tool(self, module, function, owner, scopes, name=None, all_tools=False, checked=True, skip_first=False, last_resort=False):
         types = self._types_around(module, scopes)
         checked = checked and not all_tools
-        return Tool(module, function, name or function.name, owner, types, all_tools, checked, skip_first)
+        nearby = {
+            node.name: node
+            for scope in (*scopes, function)
+            if isinstance(scope, FUNCTION)
+            for node, inside in _walk(scope)
+            if isinstance(node, FUNCTION) and not any(isinstance(s, (*FUNCTION, ast.ClassDef)) for s in inside[1:])
+            if node is not scope and node is not function
+        }
+        return Tool(module, function, name or function.name, owner, types, all_tools, checked, skip_first, last_resort, nearby)
 
     def _functions(self, module, expr, scopes):
         """The project functions that this expression refers to, or None if we cannot tell."""
@@ -157,6 +211,8 @@ def _registration(call):
     if kind == "add_tool":
         function = _first(call, "fn", "func", "function", "tool")
         return (function, name, {}) if function else None
+    if (kind or getattr(call.func, "id", None)) == "register_tool" and len(call.args) > 1:
+        return call.args[1], _text(call.args[0]), {}
     if kind == "add_request_handler" and len(call.args) == 3 and _text(call.args[0]) == "tools/call":
         return call.args[2], None, {"all_tools": True, "skip_first": True}
     if isinstance(call.func, ast.Call) and call.args:  # server.tool(name="read")(function)
@@ -170,6 +226,37 @@ def _registration(call):
         if keyword.arg == "on_call_tool" and not (isinstance(keyword.value, ast.Constant)):
             return keyword.value, None, {"all_tools": True, "skip_first": True}
     return None
+
+
+def _plain_name(decorator):
+    """ "register_tool" for @register_tool("x"), and for @registry.register_tool("x")."""
+    func = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return _method_called(func) or getattr(func, "id", "")
+
+
+def _registers(decorator):
+    return isinstance(decorator, ast.Call) and _plain_name(decorator).startswith("register")
+
+
+def _label(decorator):
+    """The name given in @register_tool("read_note") or @register_module(module_id="file.copy")."""
+    if not isinstance(decorator, ast.Call):
+        return None
+    options = decorator.args[:1] + [k.value for k in decorator.keywords if k.arg in {"name", "id"} or (k.arg or "").endswith("_id")]
+    return next((o.value for o in options if isinstance(o, ast.Constant) and isinstance(o.value, str)), None)
+
+
+def _answers_messages(function):
+    """True for a function with `if method == "tools/call":` or `case "tools/call":` in it."""
+    for node, inside in _walk(function):
+        if any(isinstance(scope, FUNCTION) for scope in inside[1:]):
+            continue  # that belongs to a function defined inside this one
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
+            if any(getattr(side, "value", None) == CALL_MESSAGE for side in (node.left, node.comparators[0])):
+                return True
+        if isinstance(node, ast.MatchValue) and getattr(node.value, "value", None) == CALL_MESSAGE:
+            return True
+    return False
 
 
 def _walk(node, scopes=()):
