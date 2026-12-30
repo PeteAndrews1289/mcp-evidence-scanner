@@ -77,6 +77,7 @@ class Taint:
     unlikely_for: frozenset[str] = frozenset()  # rules where the input has some say, but probably not enough
     unlikely_why: str | None = None
     origins: frozenset[Origin] = frozenset()  # more than one if, say, two branches each set it
+    clean_fields: frozenset[str] = frozenset()  # for an object: fields that we saw get something other than input
 
 
 @dataclass
@@ -328,7 +329,7 @@ class _ToolScan:
             return not sink and self._full_name(call.func) in NEVER_RETURNS
         if not _is_simple_call(target, awaited) or _is_generator(target.function):
             return False
-        _, (_, _, _, returns) = self._follow(target, call, state)
+        _, (_, _, _, returns, _) = self._follow(target, call, state)
         return not returns
 
     def _note_check(self, tested, line, state):
@@ -350,9 +351,10 @@ class _ToolScan:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ADDS_TO:
                 if not self.classes.target(self.module, node.func, self.types):
                     added += [(node.func.value, value) for value in node.args + [k.value for k in node.keywords]]
-            elif isinstance(node, ast.Assign):
-                added += [(target, node.value) for target in node.targets if isinstance(target, ast.Subscript)]
-                for target in node.targets:
+            elif isinstance(node, ast.Assign) or (isinstance(node, ast.AnnAssign) and node.value):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                added += [(target, node.value) for target in targets if isinstance(target, ast.Subscript)]
+                for target in targets:
                     if isinstance(target, ast.Attribute) and _dotted(target):  # request.path = x
                         taint = self._taint(node.value, state)
                         self._forget(_dotted(target), state)
@@ -368,7 +370,9 @@ class _ToolScan:
                 name = collection.id
                 step = (self._where(collection.lineno), name)
                 origins = frozenset({Origin(self.module.path, collection.lineno, name)})
-                taint = replace(_no_longer_as_is(taint), steps=taint.steps + (step,), same_as=None, origins=origins)
+                taint = replace(
+                    _no_longer_as_is(taint), steps=taint.steps + (step,), same_as=None, origins=origins, clean_fields=frozenset()
+                )
                 state[name] = _riskier(state[name], taint) if name in state else taint
 
     def _if(self, stmt, state):
@@ -510,7 +514,7 @@ class _ToolScan:
 
     def _proven_by_answer(self, target, call, outcome, state):
         """`if is_inside(path)`: what does this answer from the helper prove about what we passed in?"""
-        _, (_, _, answers, _) = self._follow(target, call, state)
+        _, (_, _, answers, _, _) = self._follow(target, call, state)
         proven = set()
         for param, value in _pair_arguments(target, call):
             name, _ = self._stands_for(value, state)
@@ -571,6 +575,8 @@ class _ToolScan:
         if not found:
             return None
         taint = reduce(_riskier, found)
+        if not _dotted(expr):  # anything but the object itself could be a different object
+            taint = replace(taint, clean_fields=self._clean_fields(expr, state, taint))
         if FIXED_HOST.match(leading_text(expr, self.module.constants)[0]):
             taint = replace(taint, safe_for=taint.safe_for | {URL})
         host = self._host_before_input(expr, state)
@@ -594,6 +600,44 @@ class _ToolScan:
             if not same_as:
                 taint = _no_longer_as_is(taint)
         return taint
+
+    def _clean_fields(self, expr, state, taint):
+        """In Writer(topic, "out.yaml"), input goes into one field of the new object. Which ones did not get any?"""
+        call = expr.value if isinstance(expr, ast.Await) else expr
+        if not isinstance(call, ast.Call) or getattr(call.func, "attr", None) == "__init__":
+            return frozenset()
+        sink, target = self._destination(call, state)
+        if sink or not target or not target.function:
+            return frozenset()
+        if target.function.name == "__init__":
+            return self._follow(target, call, state)[1][4]
+        return taint.clean_fields  # what the helper returned, as worked out by _parts()
+
+    def _fields_without_input(self, target, exits):
+        """After walking an __init__: the fields that certainly did not get tool input."""
+        if target.function.name != "__init__" or not target.owner:
+            return frozenset()
+        values = self.classes.settled_fields(target.owner, target.function)
+        holds_input = {key for state in exits for key in state}
+        clean = {name for name in values if not any(f"{key}.".startswith(f"self.{name}.") for key in holds_input)}
+        # We lose track of input that comes back out of `self`, as in `self.path = self.make_path()`.
+        unsure = {key for key in holds_input if "." not in key}
+
+        def is_unsure(node):
+            if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) == "self":
+                return node.attr not in clean
+            if isinstance(node, ast.Name):
+                return node.id == "self" or node.id in unsure
+            return any(is_unsure(child) for child in ast.iter_child_nodes(node))
+
+        before = None
+        while before != (len(clean), len(unsure)):
+            before = len(clean), len(unsure)
+            for names, value in _local_values(target.function):
+                if is_unsure(value):
+                    unsure |= names
+            clean -= {name for name in clean if any(is_unsure(value) for value in values[name])}
+        return frozenset(clean)
 
     def _host_before_input(self, expr, state):
         """In f"{BASE}/notes/{x}", input cannot change the host. Return the code that chooses it, here "BASE"."""
@@ -640,9 +684,14 @@ class _ToolScan:
             name = _dotted(node)
             while name:
                 if name in state:
-                    return [state[name]]
+                    rest = _dotted(node)[len(name) + 1 :].split(".")[0]
+                    return [_field(state[name], name, rest) if rest else state[name]]
                 name = name.rpartition(".")[0]
             return [taint for name, taint in state.items() if name.startswith(_dotted(node) + ".")]
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call):  # Writer(topic).out
+            taint = self._facts(node.value, state)
+            if taint and node.attr in taint.clean_fields:
+                return [_field(taint, ast.unparse(node.value), node.attr)]
         if isinstance(node, ast.Call):
             in_thread = self._call_in_thread(node)
             if in_thread is not node:
@@ -660,7 +709,7 @@ class _ToolScan:
                 ]
             if target and not sink:
                 parts = [part for child in ast.iter_child_nodes(node) for part in self._parts(child, state)]
-                return [replace(part, resolved=False) for part in parts]
+                return [replace(part, resolved=False, clean_fields=frozenset()) for part in parts]
         if isinstance(node, ast.Await):
             return self._parts(node.value, state, awaited=True)
         choice = _choice(node)
@@ -687,7 +736,8 @@ class _ToolScan:
         new_type = self._type(value) if whole else None
         same_as = self._stands_for(value, state)[0] if whole else None
         if taint and not whole:
-            taint = _no_longer_as_is(taint)  # one piece of a safe path is not a safe path
+            # One piece of a safe path is not a safe path, and one piece of an object is not that object.
+            taint = replace(_no_longer_as_is(taint), clean_fields=frozenset())
         names = [node for node in ast.walk(target) if isinstance(node, ast.Name)]
         for node in ast.walk(target):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
@@ -781,19 +831,21 @@ class _ToolScan:
     def _follow(self, target, call, state):
         """Walk the helper. Return (the taint that went in, what the helper proved about it).
 
-        The proof has four parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
+        The proof has five parts: {parameter: (safe_for, checked_at)} for when the helper returns normally,
         what is known about the value it returns, or None if we cannot tell,
         {answer: {parameter: safe_for}} for a helper whose answer is used as a yes or no,
-        and whether it can return at all.
+        whether it can return at all,
+        and, for an __init__, the fields that did not get any input.
         """
         module, helper = target.module, target.function
         if _is_placeholder(helper) or self.depth >= MAX_CALL_DEPTH:
             self._note_unknown_call(call, state)
-            return {}, ({}, None, {}, True)
+            return {}, ({}, None, {}, True, frozenset())
         inside, types = self._arguments(target, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset(
-            (name, t.param, t.safe_for, t.resolved, t.checked_at, t.unlikely_for, t.unlikely_why) for name, t in inside.items()
+            (name, t.param, t.safe_for, t.resolved, t.checked_at, t.unlikely_for, t.unlikely_why, t.clean_fields)
+            for name, t in inside.items()
         )
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
         key = (self.name, module.name, helper.lineno, helper.col_offset, facts, classes)
@@ -803,7 +855,7 @@ class _ToolScan:
             self.passed_in[number, name] = self.passed_in.get((number, name), frozenset()) | taint.origins
             inside[name] = replace(taint, origins=frozenset({Origin(module.path, helper.lineno, "", (number, name))}))
         if key not in self.followed:
-            self.followed[key] = {}, None, {}, True  # a recursive call finds this, and so proves nothing
+            self.followed[key] = {}, None, {}, True, frozenset()  # a recursive call finds this, and so proves nothing
             caller = self.module, self.aliases, self.types, self.exits, self.returned, self.answers
             self.module, self.aliases, self.types = module, dict(module.aliases), types
             self.exits, self.returned, self.answers = [], [], []
@@ -815,9 +867,10 @@ class _ToolScan:
             if end is not None:  # falling off the end returns None, which counts as "no"
                 self.answers.append({answer: self._known_if(None, answer, end) for answer in (True, False)})
             answers = _proven_by_each_answer(helper, inside, self.answers)
+            clean = self._fields_without_input(target, exits)
             self.module, self.aliases, self.types, self.exits, self.returned, self.answers = caller
             self.depth -= 1
-            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers, bool(exits)
+            self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers, bool(exits), clean
         return inside, self.followed[key]
 
     def _returned_by_helper(self, call, state, awaited):
@@ -825,7 +878,7 @@ class _ToolScan:
         sink, target = self._destination(call, state)
         if sink or not _is_simple_call(target, awaited):
             return None
-        inside, (_, returned, _, _) = self._follow(target, call, state)
+        inside, (_, returned, _, _, _) = self._follow(target, call, state)
         if not inside or not returned:
             return None
         return replace(reduce(_riskier, inside.values()), **returned)
@@ -838,7 +891,7 @@ class _ToolScan:
         sink, target = self._destination(call, state) if isinstance(call, ast.Call) else (None, None)
         if sink or not _is_simple_call(target, awaited):
             return {}
-        _, (proven, _, _, _) = self._follow(target, call, state)
+        _, (proven, _, _, _, _) = self._follow(target, call, state)
         return {
             value.id: (state[value.id], *proven[param.arg])
             for param, value in _pair_arguments(target, call)
@@ -978,7 +1031,7 @@ def _choice(node):
 
 
 def _unlikely(taint, rules, why):
-    return replace(taint, unlikely_for=taint.unlikely_for | rules, unlikely_why=taint.unlikely_why or why)
+    return replace(taint, unlikely_for=taint.unlikely_for | frozenset(rules), unlikely_why=taint.unlikely_why or why)
 
 
 def _only_picks(taint, where):
@@ -987,6 +1040,29 @@ def _only_picks(taint, where):
         "That is only a problem if an attacker can add to what it chooses from."
     )
     return _unlikely(taint, {SHELL, FILE, URL}, why)
+
+
+def _field(taint, name, field):
+    """What we know about name.field, when `name` is an object that holds input somewhere."""
+    if field in taint.clean_fields:
+        why = (
+            f"Input goes into {name}, but as far as the scanner can see not into {name}.{field}. "
+            "That is only a problem if something it could not follow puts input there."
+        )
+        taint = replace(_unlikely(taint, WHY.keys(), why), unlikely_why=why)
+    return replace(taint, clean_fields=frozenset())
+
+
+def _local_values(function):
+    """Every (names, value) where the value is stored in those local variables."""
+    found = []
+    for node in ast.walk(function):
+        target = getattr(node, "target", None) or getattr(node, "optional_vars", None)
+        targets = node.targets if isinstance(node, ast.Assign) else [target] if isinstance(target, ast.AST) else []
+        value = getattr(node, "value", None) or getattr(node, "iter", None) or getattr(node, "context_expr", None)
+        if targets and value:
+            found.append(({n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)} - {"self"}, value))
+    return found
 
 
 def _text_parts(expr):
@@ -1016,6 +1092,7 @@ def _riskier(a, b):
         unlikely_why=base.unlikely_why or a.unlikely_why or b.unlikely_why,
         resolved=a.resolved and b.resolved,
         same_as=a.same_as if a.same_as == b.same_as else None,
+        clean_fields=a.clean_fields & b.clean_fields,
         origins=a.origins | b.origins,
     )
 
@@ -1102,6 +1179,7 @@ def _proven_about_result(helper, returned, picked):
         "checked_at": next((t.checked_at for t in taints if t.checked_at), None),
         "unlikely_for": taint.unlikely_for,
         "unlikely_why": taint.unlikely_why,
+        "clean_fields": taint.clean_fields,
     }
 
 

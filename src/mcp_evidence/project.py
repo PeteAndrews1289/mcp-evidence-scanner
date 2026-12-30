@@ -41,6 +41,11 @@ class Project:
         for module in self.modules.values():
             for name in changed & module.fixed_lists.keys():
                 del module.fixed_lists[name]
+        self._endings: dict[str, list[Module]] = {}  # "store" and "notes.store" both lead to "src.notes.store"
+        for key, module in self.modules.items():
+            while "." in key:
+                key = key.partition(".")[2]
+                self._endings.setdefault(key, []).append(module)
 
     @classmethod
     def read(cls, target: Path) -> "Project":
@@ -65,7 +70,7 @@ class Project:
         if name in self.modules:
             return self.modules[name]
         # In a "src/notes/store.py" layout, code still says "import notes.store".
-        matches = [module for key, module in self.modules.items() if key.endswith("." + name)]
+        matches = self._endings.get(name, [])
         return matches[0] if len(matches) == 1 else None
 
     def find(self, dotted: str, kind: str):

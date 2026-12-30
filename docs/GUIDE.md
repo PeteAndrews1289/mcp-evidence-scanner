@@ -182,6 +182,10 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 **What about `assert`?** `assert path.is_relative_to(folder)` does stop a bad path. But Python skips every `assert` when it runs
 with `-O`, so the check can vanish without the code changing. The scanner reports it with low confidence and says why.
 
+**What about objects?** `Writer(topic, "out.txt")` puts input in `topic`, but not in the file name. The scanner used to distrust the whole object.
+Now a field gets low confidence if it was set in `__init__` from something other than input, and nothing else ever changes it.
+It is still listed, with the reason, because the scanner could be wrong about "nothing else".
+
 If the scanner sees a check it does not understand, it still reports the finding, but with medium confidence
 and the line number of the check. It would rather say "look here" than guess. Every downgrade comes with its reason, so
 a person can disagree with it.
@@ -274,6 +278,7 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 
 24. The scanner finds 0 tools in a server and reports 0 vulnerabilities. What does that tell you?
 25. Why does an `assert` that checks the folder get low confidence, and not count as proof?
+26. `Writer(topic, "out.txt")` opens `self.out`. Why list that at all, if the input only went into `topic`?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

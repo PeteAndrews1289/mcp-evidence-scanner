@@ -8,7 +8,7 @@ With no clue, or clues that disagree, the answer is None and the scanner reports
 import ast
 from typing import NamedTuple
 
-from .project import FUNCTION, Module, Project, full_name
+from .project import ADDS_TO, FUNCTION, Module, Project, full_name
 
 MIXED = object()  # a variable that has held objects of different classes, so we cannot say which
 MAX_DEPTH = 8
@@ -188,6 +188,7 @@ class Classes:
         if self._creations is not None:
             return
         self._creations, self._replaced, self._set_from_outside = [], set(), set()
+        self._added_to = set()  # fields whose contents change, as in `self.items.append(x)` or `self.items[0] = x`
         self._all_classes = [ClassRef(m, node) for m in self.project.modules.values() for node in m.classes.values()]
 
         def visit(module, node, around, inside):
@@ -203,9 +204,14 @@ class Classes:
                         self._replaced |= {k.arg for k in child.keywords}
                     elif name == "setattr" and len(child.args) > 1:
                         self._set_from_outside.add(getattr(child.args[1], "value", None))
+                    if getattr(child.func, "attr", None) in ADDS_TO:
+                        self._added_to.add(_holder(child.func.value))
                 elif isinstance(child, ast.Attribute) and isinstance(child.ctx, ast.Store):
                     if getattr(child.value, "id", None) != "self":
                         self._set_from_outside.add(child.attr)
+                        self._added_to.add(_holder(child.value))
+                elif isinstance(child, ast.Subscript) and isinstance(child.ctx, ast.Store):
+                    self._added_to.add(_holder(child))
                 is_class = isinstance(child, ast.ClassDef) and module.classes.get(child.name) is child
                 visit(
                     module, child, (*around, child) if isinstance(child, FUNCTION) else around,
@@ -214,6 +220,35 @@ class Classes:
 
         for module in self.project.modules.values():
             visit(module, module.tree, (), None)
+
+    # --- Fields that keep the value they got when the object was made
+
+    def settled_fields(self, owner, init):
+        """{field: the values it can get} for each field that nothing but this __init__ sets or changes."""
+        self._look_at_objects()
+        values, stores, methods = {}, [], set()
+        for _, node in self.family(owner):
+            methods |= {item.name for item in node.body if isinstance(item, FUNCTION)}
+            for part in ast.walk(node):
+                name = getattr(part, "attr", None) or getattr(part, "id", None)
+                if name in {"setattr", "vars", "__setattr__", "__dict__"}:
+                    return {}  # it can set fields by name, so we cannot list them
+                if isinstance(part, ast.Attribute) and isinstance(part.ctx, ast.Store):
+                    if getattr(part.value, "id", None) == "self":
+                        stores.append(part)
+        if methods & {"__setattr__", "__getattr__", "__getattribute__"} or not init.args.args or init.args.args[0].arg != "self":
+            return {}
+        inner = {part for f in ast.walk(init) if isinstance(f, (*FUNCTION, ast.Lambda)) and f is not init for part in ast.walk(f)}
+        understood = set()
+        for stmt in ast.walk(init):
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value and stmt not in inner:
+                for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    if target in stores:
+                        understood.add(target)
+                        values.setdefault(target.attr, []).append(stmt.value)
+        unsettled = {store.attr for store in stores if store not in understood}
+        unsettled |= methods | self._set_from_outside | self._added_to
+        return {name: found for name, found in values.items() if name not in unsettled}
 
     def _as_function(self, module, around, value):
         local = set().union(*(_local_names(function) for function in around))
@@ -347,6 +382,13 @@ def _defaults(function):
     pairs = list(zip(positional[len(positional) - len(args.defaults) :], args.defaults))
     pairs += zip(args.kwonlyargs, args.kw_defaults)
     return {param.arg: default for param, default in pairs if default is not None}
+
+
+def _holder(expr):
+    """The field that is being changed in `self.items[0]` or `self.items`: "items"."""
+    while isinstance(expr, ast.Subscript):
+        expr = expr.value
+    return getattr(expr, "attr", None)
 
 
 def _first_name(expr):

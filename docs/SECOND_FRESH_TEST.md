@@ -186,4 +186,6 @@ The other two still are: `gemini-bridge` for the reason above, and `flyto-core` 
 none before. We have not judged the new lines, so we do not know how many are real. No earlier finding was lost, in these or in the 28 packages from
 the earlier tests.
 
-One cause of false alarms is known and not fixed. When input goes into *one* field of an object, the scanner treats *every* field as input.
+One cause of false alarms was known: when input went into *one* field of an object, the scanner treated *every* field as input. It now gives
+the other fields low confidence when it can see that only `__init__` sets them. In all 47 packages that moved 12 lines to low, 6 of them from high.
+No line was hidden.

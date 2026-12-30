@@ -117,7 +117,8 @@ MCP client: the attack must work on the first and fail on the second.
 - **It only knows the dangerous calls listed in `sinks.py`.** Others that receive tool input are listed as blind spots.
 - A decision is not reopened by a change in a file that the input never passed through, such as a settings file.
 - Input is followed into functions and class methods, including in other files. A method is only followed when the
-  code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot.
+  code gives a clear clue about the object's class. Otherwise the call is listed as a blind spot, **unless the input is inside the object
+  itself**, as in `make(path).save()`. Those calls are missed without a word.
 - Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, the SDK's low-level `Server`, and a project's
   own `register_tool()`. For a project that answers MCP messages without the SDK, it makes a best guess. If it cannot tell which function is being registered, it lists a blind spot. Resources and prompts can take input
   too, but are not checked or listed.
@@ -125,7 +126,8 @@ MCP client: the attack must work on the first and fail on the second.
   matching an ID against a pattern, get medium confidence.
 - The list of blind spots is not complete either. Calls assumed to be harmless are left out, and some code, such
   as a function that uses variables from the function around it, is not tracked closely.
-- When input goes into one field of an object, every field of that object is treated as input. This causes false alarms.
+- When input goes into one field of an object, the others are reported with low confidence, but only if nothing except
+  the class's own `__init__` sets them. In every other case, and for dataclasses, all fields are treated as input. This causes false alarms.
 - It cannot tell a tool that is *meant* to open any file from one that does so by mistake.
 - It misses input smuggled in as a command-line option (such as `--output=file`) when no shell is involved.
 - It understands two kinds of safety check. One is a folder check after `resolve()` or `os.path.realpath()`, written with
