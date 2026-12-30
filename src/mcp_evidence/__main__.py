@@ -74,6 +74,7 @@ def scan_command(target: Path, log: Path | None = None) -> int:
         + (f" Dismissed by you: {len(dismissed)}." if dismissed else "")
     )
     print_blind_spots(result, len(project.unreadable))
+    print_assumptions(result.assumed_harmless)
     if project.unreadable:
         return 2
     return 1 if vulnerabilities else 3 if result.has_blind_spots else 0
@@ -152,6 +153,17 @@ def print_blind_spots(result, unreadable):
                 print(f"    {code} ({first.file}:{first.line}{f' and {count - 1} more' if count > 1 else ''})")
             if len(counts) > SHOW_AT_MOST:
                 print(f"    ...and {len(counts) - SHOW_AT_MOST} others")
+
+
+def print_assumptions(spots):
+    """`x.get()` is nearly always a dictionary, so listing every one would bury the rest. Say what we assumed instead."""
+    if not spots:
+        return
+    counts = Counter(spot.code.removesuffix("()").rpartition(".")[2] for spot in spots)
+    names = ", ".join(f"{name}() {count}" for name, count in counts.most_common(SHOW_AT_MOST))
+    more = f" and {len(counts) - SHOW_AT_MOST} other names" if len(counts) > SHOW_AT_MOST else ""
+    print(f"Assumed harmless: {len(spots)} calls on values that hold tool input: {names}{more}.")
+    print("  Everyday Python objects have methods with these names, but so do this project's own classes.")
 
 
 def evaluate_command(corpus: Path) -> int:

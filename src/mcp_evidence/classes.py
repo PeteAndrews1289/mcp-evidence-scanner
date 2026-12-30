@@ -35,6 +35,15 @@ class Classes:
         self.attributes = {}  # answers already worked out by attribute_type()
         self.stored = {}  # answers already worked out by stored_function()
         self.lambdas = {}
+        self.results = {}  # answers already worked out by _type_returned()
+        self.method_names = {  # every method that the project itself has written
+            item.name
+            for module in project.modules.values()
+            for node in ast.walk(module.tree)
+            if isinstance(node, ast.ClassDef)
+            for item in node.body
+            if isinstance(item, FUNCTION)
+        }
         self._creations = None
 
     # --- Finding things by name
@@ -280,6 +289,9 @@ class Classes:
             return known if isinstance(known, ClassRef) else None
         if isinstance(expr, ast.Call):
             return self._type_of_call(module, expr, names, depth)
+        if isinstance(expr, (ast.IfExp, ast.BoolOp)):  # W(a) if a else W(b), or: saved or W(a)
+            options = [expr.body, expr.orelse] if isinstance(expr, ast.IfExp) else expr.values
+            return self._agreed(module, options, names, depth)
         if isinstance(expr, ast.Attribute):
             owner = self.type_of(module, expr.value, names, depth + 1)
             if owner:
@@ -303,9 +315,38 @@ class Classes:
             return None
         if target.function.returns:
             return self.from_annotation(target.module, target.function.returns)
-        returned = [n.value for n in ast.walk(target.function) if isinstance(n, ast.Return) and n.value]
-        types = [self.type_of(target.module, value, {}, depth + 1) for value in returned]
+        if target.function not in self.results:
+            self.results[target.function] = None  # stops functions that call each other from looping
+            self.results[target.function] = self._type_returned(target, depth)
+        return self.results[target.function]
+
+    def _agreed(self, module, values, names, depth):
+        """The class that all of these have. None does not count, as in `return None` when nothing was found."""
+        values = [v for v in values if not (isinstance(v, ast.Constant) and v.value is None)]
+        types = [self.type_of(module, value, names, depth + 1) for value in values]
         return types[0] if types and all(t == types[0] for t in types) else None
+
+    def _type_returned(self, target, depth):
+        module, function = target.module, target.function
+        names = self.parameter_types(module, function, target.owner)
+        shared = {name for node in ast.walk(function) if isinstance(node, ast.Global) for name in node.names}
+        values, stores = {}, {}
+        for node in ast.walk(function):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                stores[node.id] = stores.get(node.id, 0) + 1
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
+                for item in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    if isinstance(item, ast.Name):
+                        values.setdefault(item.id, []).append(node.value)
+        known = dict(names)
+        for name, count in stores.items():
+            # Only when every place that sets the variable is a plain `name = value`.
+            simple = len(values.get(name, [])) == count and name not in names
+            found = self._agreed(module, values[name], known, depth) if simple else None
+            if found or name not in shared:
+                known[name] = found
+        returned = [node.value for node in ast.walk(function) if isinstance(node, ast.Return) and node.value]
+        return self._agreed(module, returned, known, depth)
 
     def attribute_type(self, owner, attr, depth=0):
         """The class of owner.attr, from a type hint, a property, or `self.attr = ...` in a method."""

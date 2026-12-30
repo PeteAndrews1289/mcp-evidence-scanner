@@ -11,7 +11,9 @@ import ast
 import builtins
 import re
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import reduce
+from pathlib import Path
 from typing import NamedTuple
 
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
@@ -49,6 +51,8 @@ HARMLESS_MODULES = (
 HARMLESS_FUNCTIONS = set(dir(builtins)) - {"eval", "exec", "compile", "__import__"}
 # Methods of text and containers. "get" stays out: it could be client.get(url).
 HARMLESS_METHODS = {name for kind in (str, bytes, list, dict, set) for name in dir(kind)} - {"get"}
+# Everyday objects have these too, so `x.get()` alone does not tell us that x is one of the project's own objects.
+EVERYDAY_METHODS = {name for kind in (dict, Path, re.Match, datetime) for name in dir(kind)}
 # These find a file by name in folders from the server's settings, and refuse names that lead anywhere else.
 SAFE_FILE_LOOKUPS = {"django.template.loader.get_template"}
 MAX_CALL_DEPTH = 40  # how many helpers deep we follow before admitting a blind spot
@@ -101,6 +105,7 @@ class ScanResult:
     reports: list[Report] = field(default_factory=list)
     unknown_tools: list[BlindSpot] = field(default_factory=list)  # tools registered in a way we do not know
     unknown_calls: list[BlindSpot] = field(default_factory=list)  # calls that took tool input out of sight
+    assumed_harmless: list[BlindSpot] = field(default_factory=list)  # x.get(): a dict, or the project's own get()?
 
     @property
     def has_blind_spots(self):
@@ -109,7 +114,7 @@ class ScanResult:
 
 def scan_project(project: Project) -> ScanResult:
     result, classes = ScanResult(), Classes(project)
-    finder, seen, unknown_calls = ToolFinder(classes), set(), set()
+    finder, seen, unknown_calls, assumed_harmless = ToolFinder(classes), set(), set(), set()
 
     def scan(tool):
         key = (tool.module.name, tool.function.lineno)
@@ -122,6 +127,7 @@ def scan_project(project: Project) -> ScanResult:
             report.files = sorted(walk.files)
         result.reports.extend(walk.reports)
         unknown_calls.update(walk.unknown_calls)
+        assumed_harmless.update(walk.assumed_harmless)
         return walk
 
     handlers, found = [], []
@@ -154,6 +160,7 @@ def scan_project(project: Project) -> ScanResult:
 
     result.reports.sort(key=lambda report: (report.file, report.line, report.tool))
     result.unknown_calls = sorted(unknown_calls, key=lambda spot: (spot.file, spot.line, spot.code))
+    result.assumed_harmless = sorted(assumed_harmless, key=lambda spot: (spot.file, spot.line, spot.code))
     return result
 
 
@@ -185,6 +192,7 @@ class _ToolScan:
         self.answers = []  # what a true answer and a false answer would prove at each of those returns
         self.reports = []
         self.unknown_calls = set()
+        self.assumed_harmless = set()
 
     def run(self):
         args = self.tool.function.args
@@ -810,7 +818,10 @@ class _ToolScan:
     def _note_unknown_call(self, call, state):
         """If tool input goes into a call we know nothing about, say so."""
         values = call.args + [k.value for k in call.keywords]
-        if not any(self._taint(value, state) for value in values):
+        given = any(self._taint(value, state) for value in values)
+        # In make(path).save(), the input is inside the object. That matters if save() is the project's own code.
+        is_ours = isinstance(call.func, ast.Attribute) and call.func.attr in self.classes.method_names
+        if not given and not (is_ours and self._taint(call.func.value, state)):
             return
         name = self._full_name(call.func) or ast.unparse(call.func)
         method = call.func.attr if isinstance(call.func, ast.Attribute) else None
@@ -818,13 +829,16 @@ class _ToolScan:
         imported = _names(call.func)[:1] and _names(call.func)[0] in self.module.aliases
         if name in HARMLESS_FUNCTIONS or method in LOGGING_METHODS or name.endswith(("Error", "Exception")):
             return
-        if method in HARMLESS_METHODS and not imported:
+        spot = BlindSpot(self.module.path, call.lineno, f"{ast.unparse(call.func)}()")
+        if (method in HARMLESS_METHODS or (not given and method in EVERYDAY_METHODS)) and not imported:
+            if is_ours:
+                self.assumed_harmless.add(spot)
             return
         if any(name.startswith(module + ".") for module in HARMLESS_MODULES):
             return
         if isinstance(call.func, (ast.Subscript, ast.Call)) or getattr(call.func, "id", None) in self.types:
             self.looks_up_functions = True
-        self.unknown_calls.add(BlindSpot(self.module.path, call.lineno, f"{ast.unparse(call.func)}()"))
+        self.unknown_calls.add(spot)
 
     # --- Helpers: carry the taint from the call into the function being called
 

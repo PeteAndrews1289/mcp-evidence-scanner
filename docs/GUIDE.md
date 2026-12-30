@@ -178,6 +178,8 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
    not hidden, because of pair 11. Only a list written in the code, which nothing changes, counts as proof.
 10. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
+   The input can also be *inside* an object, as in `make(path).save()`. If `save()` is the project's own method, that call is listed too.
+   For names that everyday objects share, such as `get()`, it only prints a count. Listing all of them hid the ones that mattered.
 
 **What about `assert`?** `assert path.is_relative_to(folder)` does stop a bad path. But Python skips every `assert` when it runs
 with `-O`, so the check can vanish without the code changing. The scanner reports it with low confidence and says why.
@@ -279,6 +281,7 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 24. The scanner finds 0 tools in a server and reports 0 vulnerabilities. What does that tell you?
 25. Why does an `assert` that checks the folder get low confidence, and not count as proof?
 26. `Writer(topic, "out.txt")` opens `self.out`. Why list that at all, if the input only went into `topic`?
+27. Why is a list of 12,000 blind spots almost as bad as no list?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.
