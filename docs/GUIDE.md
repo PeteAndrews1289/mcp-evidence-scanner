@@ -139,6 +139,16 @@ Open `vulnerable.py` and `fixed.py` side by side for each one.
 - **The part people miss:** nothing in the class tells you which function will run. You have to find the place where the
   object is created. This style is called *dependency injection*, and it is common in larger projects.
 
+### 13: The redirect past the check
+
+The server checks that the address is on its list, then fetches it. But a site can answer "that has moved, go to `http://127.0.0.1/`". A library
+that follows redirects goes there by itself, and nobody checks the second address.
+
+- **The attack:** find a page on an allowed site that redirects to any address you give it. If the check allows every public site, it is easier: use your own.
+- **The fix:** do not follow redirects, or follow them yourself and check every address on the way.
+- **Why it is easy to miss:** the check is correct. The code that breaks it is a *default setting* in a library. `requests` and `aiohttp` follow redirects
+  unless you say no. `httpx` does not unless you say yes. `redirects.py` knows the difference.
+
 ## 5. How the scanner works
 
 `src/mcp_evidence/project.py` loads the files, `src/mcp_evidence/tools.py` finds the tools,
@@ -229,7 +239,8 @@ set, but the scanner cannot. So `review` lets you judge that function once. This
 2. **It covers what you judged and no more.** `check(path)` can be safe while `check(path, folder)` is not, because someone else chose the folder.
 3. **A changed function is a new function.** The fingerprint also covers the files it imports, because a check can break without being edited. If
    `check()` asks `settings.py` for the folder, a change there matters just as much.
-4. **It cannot be used for URLs yet.** A URL check can be correct and still be bypassed by a redirect, which happens *after* the check.
+4. **For a URL it only covers the first address.** A correct check can be bypassed by a redirect, which happens *after* it. So saying that a check works can make a
+   finding *more* certain: if the check is fine and redirects are followed, the redirect is the way in.
 
 ## 6. What the score means
 
@@ -244,7 +255,7 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 12 of 12 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 13 of 13 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
 [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md), where it went from 0 of 5 known bugs to 4 of 5.
 
@@ -295,6 +306,7 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 26. `Writer(topic, "out.txt")` opens `self.out`. Why list that at all, if the input only went into `topic`?
 27. Why is a list of 12,000 blind spots almost as bad as no list?
 28. You reviewed `check()` and nobody edited it. Why might the scanner still ask you to look again?
+29. Two servers have the same URL check. One uses `httpx.get(url)`, the other `requests.get(url)`. Why is only one of them vulnerable?
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

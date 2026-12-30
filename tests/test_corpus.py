@@ -142,6 +142,39 @@ def test_internal_url_fetch(internal_service, version, attack_works):
     assert ("INTERNAL" in attacked) is attack_works
 
 
+@pytest.fixture
+def allowed_site(internal_service):
+    """Stands in for a site on the allowed list. /page is normal, and /away redirects to the internal service."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            targets = {"/away": internal_service, "/moved": "/page"}
+            self.send_response(302 if self.path in targets else 200)
+            if self.path in targets:
+                self.send_header("Location", targets[self.path])
+            self.end_headers()
+            self.wfile.write(b"docs")
+
+        def log_message(self, *args):
+            pass
+
+    service = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    yield f"http://localhost:{service.server_port}"  # "localhost" is on the list, "127.0.0.1" is not
+    service.shutdown()
+    service.server_close()
+
+
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_redirect_past_the_check(allowed_site, internal_service, version, attack_works):
+    module = load("13_redirect", version)
+    module.ALLOWED_HOSTS = {"localhost"}
+    assert call(module, "fetch_page", url=f"{allowed_site}/moved") == (False, "docs")
+    assert "INTERNAL" not in call(module, "fetch_page", url=internal_service)[1]  # asking directly is blocked
+    _, attacked = call(module, "fetch_page", url=f"{allowed_site}/away")
+    assert ("INTERNAL" in attacked) is attack_works
+
+
 def test_fixed_fetch_still_works_for_allowed_hosts(monkeypatch):
     module = load("03_url_fetch", "fixed")
     seen = {}

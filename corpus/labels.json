@@ -22,5 +22,7 @@
   "11_open_list/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
   "11_open_list/fixed.py": [],
   "12_stored_function/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
-  "12_stored_function/fixed.py": []
+  "12_stored_function/fixed.py": [],
+  "13_redirect/vulnerable.py": [{"rule": "url-fetch", "tool": "fetch_page"}],
+  "13_redirect/fixed.py": []
 }

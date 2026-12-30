@@ -207,6 +207,7 @@ Judged on 2026-12-30 by Claude, by reading the code. Nobody has spot-checked the
 - **One function causes half of the false alarms.** In 41 of 80, `flyto-core` does confine the path, in a helper that only checks if a folder is
   set. One always is, but the scanner cannot tell, so it says medium confidence.
 - **It was right for the wrong reason 9 times.** The code checks a URL and then follows redirects without checking again. The scanner flagged the right line, but
-  said that input chooses the host.
+  said that input chooses the host. **Since then** it gives the right reason for 6 of the 9, and for 1 more after the URL check is reviewed. For the
+  last 2, whose settings are put together at runtime, a review only gets it to say that it cannot tell whether redirects are followed. This changes the explanation. It does not find more bugs in these packages.
 - **A finding that disappears is not always a fix understood.** Those 9 lines are gone in the fixed version because the scanner does not know the new
   function. We looked up 5 of them, and all 5 are listed as blind spots.

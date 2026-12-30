@@ -79,7 +79,8 @@ Sometimes many findings depend on one function that the scanner cannot judge. Re
 - **A changed function is a new function.** The review ends if its file, or any project file it imports, changes. A method can depend on code
   anywhere, so its review ends when anything in the project changes.
 - `--verdict broken` records that a check can be bypassed. The latest review counts, and a line you called `real` stays.
-- **URL checks cannot be reviewed.** The check can be right and the code can still follow a redirect past it, so a review could hide a real bug.
+- **For a URL, it covers only the first address.** If the call also follows redirects, the finding stays and moves up to high confidence: any site
+  will do, so an attacker can use their own to redirect past the check.
 
 In one real package, `flyto-core` 2.26.7, a single review settled 40 of 104 findings. In 2.26.8 the file had changed, so all of them came back.
 
@@ -87,8 +88,8 @@ In one real package, `flyto-core` 2.26.7, a single review settled 40 of 104 find
 
 | | Our own servers | Real servers it had never seen |
 |---|---|---|
-| Recall (how many known bugs were found) | 12 of 12 | 5 of 10, and one more partly |
-| Precision (how many findings were real) | 12 of 12 | 11 of 59 real mistakes |
+| Recall (how many known bugs were found) | 13 of 13 | 5 of 10, and one more partly |
+| Precision (how many findings were real) | 13 of 13 | 11 of 59 real mistakes |
 | Precision, high confidence only | Not measured | 5 of 32 real mistakes |
 
 The scanner was frozen before we looked at the real servers, and **it did not pass** the marks we had set beforehand. Of the 59 findings, 13 are access
@@ -120,6 +121,7 @@ MCP client: the attack must work on the first and fail on the second.
 | `10_sibling_folder` | The check also accepts a folder whose name starts the same way | Yes |
 | `11_open_list` | Input must be on a list, but the caller can add to the list | Yes |
 | `12_stored_function` | An object is handed a function that does not check the path | Yes |
+| `13_redirect` | The address is checked, but a redirect leads somewhere else | Yes |
 
 ## Known limits
 
@@ -156,6 +158,8 @@ MCP client: the attack must work on the first and fail on the second.
   `is_relative_to()`, `relative_to()`, `startswith(folder + os.sep)`, `os.path.commonpath()` or `.parents`. The other
   is a host allowlist on the same parsed URL that is fetched. Other checks that can stop the tool lower the
   confidence to medium.
-- It does not check whether an allowed host can redirect somewhere else.
+- For a checked URL, it knows whether `requests`, `httpx`, `aiohttp` and `urllib` follow redirects. It does not know whether an allowed site really has a redirect
+  that an attacker can use, so that gets medium confidence. It cannot judge code that checks each redirect with a hook, and it loses sight of a web client that
+  is created in one function and used in another. It does not look for a site that changes its address between the check and the request (*DNS rebinding*).
 
 New to the project? Start with [docs/GUIDE.md](docs/GUIDE.md).

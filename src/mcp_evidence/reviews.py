@@ -13,14 +13,14 @@ from datetime import date
 from .decisions import DecisionError, append
 from .project import FUNCTION
 from .scanner import scan_project
-from .sinks import FILE, SHELL
+from .sinks import FILE, SHELL, URL
 
 VERDICTS = {
     "works": "the check does its job",
     "broken": "the check can be bypassed",  # settles nothing
 }
-# A URL check is left out on purpose. The code can check a URL correctly and then follow a redirect to somewhere else.
-RULES = (FILE, SHELL)
+# For a URL, a review only covers the first address. A call that follows redirects is still reported.
+RULES = (FILE, SHELL, URL)
 
 
 def find(project, file, name):

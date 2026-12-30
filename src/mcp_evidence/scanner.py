@@ -19,6 +19,7 @@ from typing import NamedTuple
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
 from .classes import MIXED, Classes, Target
 from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, leading_text
+from .redirects import follows_redirects
 from .sinks import (
     ALWAYS_SHELL, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, FOLDER_FUNCTIONS, HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS,
     MAKES_FOLDER, MEMORY_FILES, NEVER_RETURNS, OPENS_FILE, PATH_METHODS, PATH_METHODS_IF_INPUT, RUNS_IN_THREAD, SHELL,
@@ -28,6 +29,10 @@ from .tools import BlindSpot, ToolFinder
 
 # A weaker fact than FILE: this exact text is a safe path, but joining it to another folder may not be.
 AS_IS = "file-path, used exactly as it is"
+# Weaker facts than URL: the first address was checked, but a redirect can lead somewhere else.
+HOST_CHECKED = "url-fetch, first address only"
+HOST_LISTED = "url-fetch, first address only, and it is on a list"  # so an attacker needs help from a listed site
+FIXED_ADDRESS = {URL, HOST_CHECKED, HOST_LISTED}  # the address is written in the code, so there is no check to get past
 
 WHY = {
     SHELL: "A shell reads this text, so input containing & or ; can start extra commands.",
@@ -185,6 +190,7 @@ class _ToolScan:
         self.module = module  # the file being walked right now, which changes when we follow a helper
         self.files = {module.path}
         self.aliases = dict(module.aliases)
+        self.clients = {}  # the call that created each web client, e.g. {"client": the call AsyncClient()}
         # The class of each variable, if known.
         self.types = tool.types | classes.parameter_types(module, tool.function, tool.owner)
         self.depth = 0
@@ -326,7 +332,7 @@ class _ToolScan:
         for name, after in self._learn(stmt.test, True, state).items():
             proven = after.safe_for - state[name].safe_for
             if proven:
-                rules = proven | ({FILE} if AS_IS in proven else set())
+                rules = proven | ({FILE} if AS_IS in proven else set()) | ({URL} if HOST_CHECKED in proven else set())
                 state[name] = replace(_unlikely(state[name], rules & WHY.keys(), why), unlikely_why=why)
         return state
 
@@ -459,7 +465,7 @@ class _ToolScan:
             is_member = isinstance(op, ast.In if outcome else ast.NotIn) and self._is_fixed_list(other)
             is_equal = isinstance(op, ast.Eq if outcome else ast.NotEq) and isinstance(other, ast.Constant)
             if test.left.id in state and (is_member or is_equal):
-                return {(test.left.id, rule) for rule in (SHELL, FILE, AS_IS, URL)}
+                return {(test.left.id, rule) for rule in {SHELL, FILE, AS_IS} | FIXED_ADDRESS}
 
         # target.host in ALLOWED_HOSTS, unless the caller also chose the list
         if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.left, ast.Attribute):
@@ -467,7 +473,7 @@ class _ToolScan:
             if test.left.attr in {"host", "hostname"} and name in state:
                 if isinstance(test.ops[0], ast.In if outcome else ast.NotIn):
                     if not self._taint(test.comparators[0], state):
-                        return {(name, URL)}
+                        return {(name, HOST_CHECKED), (name, HOST_LISTED)}
         return set()
 
     def _is_fixed_list(self, expr):
@@ -590,7 +596,7 @@ class _ToolScan:
         if not _dotted(expr):  # anything but the object itself could be a different object
             taint = replace(taint, clean_fields=self._clean_fields(expr, state, taint))
         if FIXED_HOST.match(leading_text(expr, self.module.constants)[0]):
-            taint = replace(taint, safe_for=taint.safe_for | {URL})
+            taint = replace(taint, safe_for=taint.safe_for | FIXED_ADDRESS)
         host = self._host_before_input(expr, state)
         if host:
             taint = _unlikely(
@@ -770,6 +776,7 @@ class _ToolScan:
             created = CREATES.get(self._full_name(value.func))
             if created:
                 self.aliases[target.id] = created
+                self.clients[target.id] = value
 
     # --- Sinks
 
@@ -874,8 +881,8 @@ class _ToolScan:
             inside[name] = replace(taint, origins=frozenset({Origin(module.path, helper.lineno, "", (number, name))}))
         if key not in self.followed:
             self.followed[key] = {}, None, {}, True, frozenset()  # a recursive call finds this, and so proves nothing
-            caller = self.module, self.aliases, self.types, self.exits, self.returned, self.answers
-            self.module, self.aliases, self.types = module, dict(module.aliases), types
+            caller = self.module, self.aliases, self.clients, self.types, self.exits, self.returned, self.answers
+            self.module, self.aliases, self.clients, self.types = module, dict(module.aliases), {}, types
             self.exits, self.returned, self.answers = [], [], []
             self.depth += 1
             end = self._block(helper.body, inside)
@@ -886,7 +893,7 @@ class _ToolScan:
                 self.answers.append({answer: self._known_if(None, answer, end) for answer in (True, False)})
             answers = _proven_by_each_answer(helper, inside, self.answers)
             clean = self._fields_without_input(target, exits)
-            self.module, self.aliases, self.types, self.exits, self.returned, self.answers = caller
+            self.module, self.aliases, self.clients, self.types, self.exits, self.returned, self.answers = caller
             self.depth -= 1
             self.followed[key] = _proven_on_every_exit(helper, inside, exits), returned, answers, bool(exits), clean
         proof = self.followed[key]
@@ -908,7 +915,9 @@ class _ToolScan:
         proven, returned, *rest = proof
 
         def safe(resolved):
-            return {review["rule"]} if review["rule"] != FILE else {FILE, AS_IS} if resolved else {AS_IS}
+            if review["rule"] == FILE:
+                return {FILE, AS_IS} if resolved else {AS_IS}
+            return {HOST_CHECKED} if review["rule"] == URL else {review["rule"]}
 
         if review["makes_safe"] == "input":
             safe_for, checked_at = proven.get(name, (inside[name].safe_for, inside[name].checked_at))
@@ -1018,7 +1027,9 @@ class _ToolScan:
 
     def _report(self, call, rule, values, can_attack, state):
         taints = [self._taint(value, state) for value in values] if can_attack else []
-        taints = [t for t in taints if t and rule not in t.safe_for and not (rule == FILE and AS_IS in t.safe_for)]
+        redirects = self._follows_redirects(call) if rule == URL else False
+        enough = {rule} | ({AS_IS} if rule == FILE else set()) | ({HOST_CHECKED} if rule == URL and redirects is False else set())
+        taints = [t for t in taints if t and not enough & t.safe_for]
         # copy(source, target) has two paths, so explain the more worrying one.
         taint = min(taints, key=lambda t: (rule in t.unlikely_for, t.checked_at is not None), default=None)
         place = (self.module.path, call.lineno, self.module.lines[call.lineno - 1].strip())
@@ -1028,9 +1039,24 @@ class _ToolScan:
             )
             return
         why, confidence = WHY[rule], "high"
-        if taint.checked_at:
+        if rule == URL and HOST_CHECKED in taint.safe_for:
+            on_list = HOST_LISTED in taint.safe_for
+            why = "The first address is checked, but " + (
+                "this follows redirects, and the check never sees where they lead."
+                if redirects else "the scanner cannot tell whether redirects are followed or checked."
+            )
+            if on_list:
+                why += " An attacker needs a site on the list that redirects to an address they choose."
+                confidence = "medium" if redirects else "low"
+            else:  # any site will do, so an attacker can use their own
+                confidence = "high" if redirects else "medium"
+        elif taint.checked_at:
             confidence = "medium"
             why += f" The check on {taint.checked_at} may already block this; confirm by hand."
+            if redirects:
+                why += " Even if it does, this follows redirects, and the check never sees where they lead."
+            elif redirects is None:
+                why += " It would not see redirects, and the scanner cannot tell whether this follows them."
         if rule in taint.unlikely_for:
             confidence, why = "low", taint.unlikely_why
         steps = [f"{name} ({where})" for where, name in taint.steps]
@@ -1038,6 +1064,10 @@ class _ToolScan:
         steps.append(f"{ast.unparse(call.func)}() ({self._where(call.lineno)})")
         origins = frozenset().union(*(t.origins for t in taints))
         self.reports.append(Report("vulnerability", rule, self.name, *place, why, confidence, steps, origins=origins))
+
+    def _follows_redirects(self, call):
+        client = self.clients.get(getattr(getattr(call.func, "value", None), "id", None))
+        return follows_redirects(self._full_name(call.func), call, client)
 
     def _full_name(self, node):
         return full_name(node, self.aliases)
@@ -1133,11 +1163,14 @@ def _no_longer_as_is(taint):
 
 def _riskier(a, b):
     """Combine two taints, keeping only the safety facts that hold for both."""
+    def fine(taint):  # a checked address is at least as good as one that input probably cannot change
+        return taint.unlikely_for | taint.safe_for | ({URL} if HOST_CHECKED in taint.safe_for else set())
+
     base = min(a, b, key=lambda taint: len(taint.safe_for | taint.unlikely_for))
     return replace(
         base,
         safe_for=a.safe_for & b.safe_for,
-        unlikely_for=(a.unlikely_for | a.safe_for) & (b.unlikely_for | b.safe_for) & {SHELL, FILE, URL},
+        unlikely_for=fine(a) & fine(b) & (a.unlikely_for | b.unlikely_for),
         unlikely_why=base.unlikely_why or a.unlikely_why or b.unlikely_why,
         resolved=a.resolved and b.resolved,
         same_as=a.same_as if a.same_as == b.same_as else None,

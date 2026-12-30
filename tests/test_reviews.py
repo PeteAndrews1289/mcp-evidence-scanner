@@ -209,10 +209,26 @@ def test_a_review_that_could_mislead_is_refused(server, log, monkeypatch, extra,
     assert not log.exists()
 
 
-def test_a_url_check_cannot_be_reviewed_because_of_redirects(server, log, monkeypatch):
-    with pytest.raises(SystemExit):
-        run_review(monkeypatch, server, log, {"--rule": "url-fetch"})
-    assert not log.exists()
+@pytest.mark.parametrize(
+    "fetch, exit_code, count",
+    [
+        ("requests.get(url, allow_redirects=False)", 3, "0"),
+        ("requests.get(url)", 1, "1 (1 high)"),  # the check works, so the redirect is certainly the way around it
+        ("requests.get(url, **options)", 1, "1 (1 medium)"),
+    ],
+)
+def test_a_reviewed_url_check_covers_only_the_first_address(server, log, capsys, fetch, exit_code, count):
+    (server / "server.py").write_text(
+        f"import requests\nfrom urls import public\n\n@server.tool()\ndef get(link: str):\n    url = public(link)\n    return {fetch}\n"
+    )
+    (server / "urls.py").write_text("def public(url):\n    if is_private(url):\n        raise ValueError\n    return url\n")
+    assert scan_command(server, log) == 1
+    review(server, log, "urls.py:public", given="url", rule="url-fetch")
+    capsys.readouterr()
+    assert scan_command(server, log) == exit_code  # 3: is_private() is still a blind spot
+    output = capsys.readouterr().out
+    assert f"Vulnerabilities: {count}" in output
+    assert ("never sees where they lead" in output) is (count == "1 (1 high)")
 
 
 def test_the_command_line_works(server, log, monkeypatch):

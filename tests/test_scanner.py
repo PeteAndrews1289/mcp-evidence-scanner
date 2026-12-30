@@ -19,7 +19,7 @@ def scan_tool(body, params="x: str", top="", kind="vulnerability"):
 def test_score_on_the_corpus():
     """If a change moves these numbers, that should be a decision and not an accident."""
     score = evaluate(CORPUS)
-    assert len(score.correct) == 12
+    assert len(score.correct) == 13
     assert score.false_alarms == set()
     assert score.missed == set()
 
