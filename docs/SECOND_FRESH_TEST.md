@@ -202,6 +202,9 @@ Judged on 2026-12-30 by Claude, by reading the code. Nobody has spot-checked the
 | False alarm | 22 | 58 | 80 | **5** |
 | Total | 59 | 139 | 198 | 57 |
 
+- **15 of the 55 under review have since proved real.** Later the same day we compared them with `flyto-core`'s security advisories. Other people had already
+  reported these after the version we scanned came out. That makes 55 real of 198, or 28%. The table shows the verdicts from before we looked. The official
+  score does not change, because none of the 15 were in the first 59 lines.
 - **The extra lines were worth having.** The number of real mistakes went from 11 to 40. The share that is real hardly moved, from 19% to 20%.
 - **Few high-confidence lines are false alarms:** 5 of 57. But only 17 are confirmed as real, so it would still miss that pass mark.
 - **One function causes half of the false alarms.** In 41 of 80, `flyto-core` does confine the path, in a helper that only checks if a folder is
