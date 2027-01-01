@@ -222,6 +222,17 @@ It is a heuristic, so it obeys the project's first rule: **it never fires silent
 exact offending text and carries a confidence, so you can read the evidence and disagree. A plain, honest
 description produces nothing, and helper docstrings are skipped, because the model never sees them.
 
+### Beyond one server: survey and discover
+
+The analysis above is the same whether you scan one server or a thousand. Two commands put it to work on the
+live ecosystem. `src/mcp_evidence/survey.py` scans a list of servers and ranks them **worst-first** — by
+high-confidence findings, then hidden-instruction concerns, then weaker signals — so a field of repositories
+becomes the few worth reading. A server it is mostly blind to ranks as `blind`, never quietly as `clean`, and a
+repository it cannot read is an `error` that does not stop the rest. `src/mcp_evidence/discover.py` asks GitHub
+and PyPI what has just been published and turns that into a target list for `survey`. Neither runs any server's
+code — discovery only asks two APIs what exists, and a scan only reads. Together they are the point of the
+project now: vet a server before you trust it, and find the few worth reporting.
+
 ### Grouping by cause
 
 One bad function can put 41 findings on the screen, which hides everything else. So the scanner remembers an *origin* for every
