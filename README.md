@@ -31,6 +31,7 @@ python -m venv .venv
 .\.venv\Scripts\mcp-evidence.exe scan owner/name                     # clone a GitHub repo, scan it, delete it
 .\.venv\Scripts\mcp-evidence.exe scan https://github.com/owner/name
 .\.venv\Scripts\mcp-evidence.exe scan path\to\server --decisions my-decisions.jsonl
+.\.venv\Scripts\mcp-evidence.exe scan owner/name --report scan.md        # also save the findings as Markdown
 .\.venv\Scripts\mcp-evidence.exe evaluate corpus
 .\.venv\Scripts\python.exe -m pytest
 ```
@@ -38,6 +39,7 @@ python -m venv .venv
 `scan` leads with a headline: what was scanned, how many tools were found, a one-line verdict, and a `Partly blind`
 or `BLIND` line whenever anything was out of sight. Given a GitHub `owner/name` or a git URL, it shallow-clones the
 repo to a temporary folder, scans it and deletes it; the clone is only ever read (parsed with `ast`), never run.
+With `--report FILE` it also writes the same findings as a Markdown file you can keep or share.
 
 `scan` exits with 0 if it finds nothing and noticed no blind spots, 1 if it finds vulnerabilities, 2 if a file
 could not be scanned, and 3 if it found nothing but could not see everything.
