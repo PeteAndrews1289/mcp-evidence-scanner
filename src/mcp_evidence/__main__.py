@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import decisions, fetch, report, reviews, sarif
+from . import decisions, descriptions, fetch, report, reviews, sarif
 from .evaluate import evaluate
 from .project import Project
 from .scanner import scan_project
@@ -43,6 +43,7 @@ def scan_command(target: Path, log: Path | None = None, shown=None, report_to: P
         print(f"No decisions yet in {log}\n")
 
     result = scan_project(project)
+    concerns = descriptions.find(project, result.tool_nodes)
     functions = reviews.latest(known)
     same_code = [review for review in functions if reviews.still_holds(review, project)]
     working = [review for review in same_code if review["verdict"] == "works"]
@@ -70,9 +71,13 @@ def scan_command(target: Path, log: Path | None = None, shown=None, report_to: P
     open_findings.sort(key=lambda finding: decisions.CONFIDENCE.index(finding.best.confidence))
     causes = decisions.by_cause(open_findings)
     files = len(project.modules) + len(project.unreadable)
-    print_headline(shown or target, files, result, open_findings, causes, dismissed, settled)
+    print_headline(shown or target, files, result, open_findings, causes, dismissed, settled, concerns)
     for findings in causes:
         print_cause(findings, notes)
+    for concern in concerns:
+        print(f"DESCRIPTION {concern.rule} in tool {concern.tool} (confidence: {concern.confidence})")
+        print(f"  {concern.file}:{concern.line}: {concern.snippet!r}")
+        print(f"  why:  {concern.why}")
     for finding in capabilities:
         print(f"capability {finding.rule} in {name_tools(finding)}, {finding.file}:{finding.line}: {finding.best.why}")
     for finding, decision in dismissed:
@@ -92,25 +97,28 @@ def scan_command(target: Path, log: Path | None = None, shown=None, report_to: P
         + (f" Separate causes: {len(causes)}." if len(causes) < vulnerabilities else "")
         + (f" Dismissed by you: {len(dismissed)}." if dismissed else "")
         + (f" Settled by functions you reviewed: {sum(map(len, settled.values()))}." if settled else "")
+        + (f" Description concerns: {len(concerns)}." if concerns else "")
     )
     print_blind_spots(result, len(project.unreadable))
     print_assumptions(result.assumed_harmless)
     if report_to:
         report_to.write_text(
-            report.markdown(shown or target, files, result, open_findings, causes, capabilities, dismissed, settled),
+            report.markdown(shown or target, files, result, open_findings, causes, capabilities, dismissed, settled, concerns),
             encoding="utf-8",
         )
         print(f"\nReport written to {report_to}")
     if sarif_to:
-        document = sarif.document(shown or target, project, result, open_findings, capabilities, dismissed, settled)
+        document = sarif.document(shown or target, project, result, open_findings, capabilities, dismissed, settled, concerns)
         sarif_to.write_text(json.dumps(document, indent=2), encoding="utf-8")
         print(f"SARIF written to {sarif_to}")
     if project.unreadable:
         return 2
-    return 1 if vulnerabilities else 3 if result.has_blind_spots else 0
+    if vulnerabilities or any(concern.confidence == "high" for concern in concerns):
+        return 1
+    return 3 if result.has_blind_spots else 0
 
 
-def print_headline(target, files, result, open_findings, causes, dismissed, settled):
+def print_headline(target, files, result, open_findings, causes, dismissed, settled, concerns=()):
     """Lead with the answer: what was scanned, and a one-line verdict that never hides a blind spot.
 
     Printed before the detail so a reader sees the shape of the result first. It repeats what the
@@ -137,6 +145,10 @@ def print_headline(target, files, result, open_findings, causes, dismissed, sett
         aside.append(f"{sum(map(len, settled.values()))} settled by your reviews")
     if aside:
         print("         " + "  |  ".join(aside))
+    if concerns:
+        high = sum(concern.confidence == "high" for concern in concerns)
+        tail = f" ({high} likely real)" if high else ""
+        print(f"Hidden instructions: {len(concerns)} in tool descriptions{tail} -- see DESCRIPTION below.")
     blind_tools, blind_calls = len(result.unknown_tools), len(result.unknown_calls)
     if not result.tools:
         print("BLIND: no tools were found, so nothing was checked -- '0 findings' here means 'could not see'.")

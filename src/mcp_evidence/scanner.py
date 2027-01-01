@@ -113,6 +113,7 @@ class ScanResult:
     assumed_harmless: list[BlindSpot] = field(default_factory=list)  # x.get(): a dict, or the project's own get()?
     trusted: dict[str, set[tuple[str, str]]] = field(default_factory=dict)  # reviewed functions that each tool relied on
     not_covered: dict[tuple[str, str], set[BlindSpot]] = field(default_factory=dict)  # calls that a review says nothing about
+    tool_nodes: list = field(default_factory=list)  # (path, tool name, function node) for each tool found, for the description check
 
     @property
     def has_blind_spots(self):
@@ -173,6 +174,11 @@ def scan_project(project: Project, reviewed=None) -> ScanResult:
             for tool in tools:
                 result.unknown_tools.append(BlindSpot(tool.module.path, tool.function.lineno, f"{tool.name} (marked, never reached)"))
     result.tools += listed + sum(len(walk.names_seen) or (0 if listed else 1) for walk in handlers)
+
+    described = {}
+    for tool in found + options:
+        described.setdefault((tool.module.path, tool.function.lineno), (tool.module.path, tool.name, tool.function))
+    result.tool_nodes = list(described.values())
 
     result.reports.sort(key=lambda report: (report.file, report.line, report.tool))
     result.unknown_calls = sorted(unknown_calls, key=lambda spot: (spot.file, spot.line, spot.code))

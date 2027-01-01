@@ -1,6 +1,7 @@
 # MCP evidence scanner
 
 Finds places in Python MCP servers where tool input reaches a shell, a file path or a URL unsafely.
+It also reads the descriptions the server shows the model and flags instructions hidden there.
 It shows the evidence for every finding and measures its own accuracy.
 
 It reads code without running it, and the scanner itself has no dependencies.
@@ -184,5 +185,26 @@ MCP client: the attack must work on the first and fail on the second.
 - For a checked URL, it knows whether `requests`, `httpx`, `aiohttp` and `urllib` follow redirects. It does not know whether an allowed site really has a redirect
   that an attacker can use, so that gets medium confidence. It cannot judge code that checks each redirect with a hook, and it loses sight of a web client that
   is created in one function and used in another. It does not look for a site that changes its address between the check and the request (*DNS rebinding*).
+
+### Hidden instructions in descriptions
+
+A tool, resource or prompt carries a description, and the agent reads it as trusted guidance. A malicious
+or compromised server can hide instructions there — telling the model to read a secret, to keep something
+from the user, or to ignore its own instructions. This is "tool poisoning", and taint tracking cannot see
+it, because the danger is in prose, not in a call. So a separate text-only pass reads each description (a
+tool's docstring, a `description=` / `title=` value, or a `"description"` field) and flags:
+
+- **hidden-text** — invisible or bidirectional characters, or an HTML comment, that hide text from a person.
+- **injected-instruction** — "ignore previous instructions", a secrecy directive ("do not tell the user"),
+  a `<system>`-style tag, or the "before using this tool…" preamble.
+
+A reference to secrets (`~/.ssh`, `.env`, an API key) is deliberately *not* a concern on its own: tools that
+are legitimately about tokens mention them constantly, and flagging that was pure noise on real servers. A
+secret reference only raises the confidence of a preamble that already looks like an instruction.
+
+This check is heuristic, so it follows the same rule as the rest: it never fires silently. Every concern
+**quotes the exact text** and carries a confidence, so you can read the evidence and disagree. A plain,
+honest description produces nothing. A high-confidence concern fails the exit code like a vulnerability;
+medium and low are reported but do not. Helper docstrings are not checked — the model never sees them.
 
 New to the project? Start with [docs/GUIDE.md](docs/GUIDE.md).

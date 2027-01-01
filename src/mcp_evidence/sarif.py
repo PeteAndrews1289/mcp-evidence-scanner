@@ -20,6 +20,8 @@ _RULE_TEXT = {
     SHELL: "Tool input reaches a shell command.",
     FILE: "Tool input reaches a file path.",
     URL: "Tool input reaches a URL that is fetched.",
+    "hidden-text": "A tool description hides text from a person reading it.",
+    "injected-instruction": "A tool description gives the model instructions, not a description.",
 }
 
 
@@ -52,11 +54,29 @@ def _result(finding, project, *, level=None, kind="vulnerability", suppression=N
     return result
 
 
-def document(shown, project, result, open_findings, capabilities, dismissed, settled) -> dict:
+def _concern_result(concern):
+    return {
+        "ruleId": concern.rule,
+        "level": _LEVEL.get(concern.confidence, "warning"),
+        "message": {"text": f"{concern.why} In the description of {concern.tool}: {concern.snippet}"},
+        "locations": [{
+            "physicalLocation": {
+                "artifactLocation": {"uri": concern.file.replace("\\", "/")},
+                "region": {"startLine": concern.line},
+            }
+        }],
+        "partialFingerprints": {"mcpEvidence/v1": concern.fingerprint},
+        "properties": {"kind": "description", "confidence": concern.confidence, "tool": concern.tool},
+    }
+
+
+def document(shown, project, result, open_findings, capabilities, dismissed, settled, concerns=()) -> dict:
     """Build the SARIF document from the pieces the scan already worked out."""
     results = []
     for finding in open_findings:
         results.append(_result(finding, project))
+    for concern in concerns:
+        results.append(_concern_result(concern))
     for finding in capabilities:
         entry = _result(finding, project, level="note", kind="capability")
         entry["message"]["text"] = f"Intended access, not a bug: {finding.best.why} Reaches: {finding.best.code}"

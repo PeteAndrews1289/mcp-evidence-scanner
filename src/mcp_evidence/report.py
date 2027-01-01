@@ -30,7 +30,7 @@ def _verdict(open_findings, causes) -> str:
     return line
 
 
-def markdown(shown, files, result, open_findings, causes, capabilities, dismissed, settled) -> str:
+def markdown(shown, files, result, open_findings, causes, capabilities, dismissed, settled, concerns=()) -> str:
     """Build the Markdown report from the pieces the scan already worked out."""
     out: list[str] = []
     add = out.append
@@ -72,6 +72,17 @@ def markdown(shown, files, result, open_findings, causes, capabilities, dismisse
                     add(f"- `{finding.file}:{finding.line}` ({finding.best.confidence}, {_tools(finding)}): "
                         f"`{finding.best.code}`")
                 add("")
+
+    if concerns:
+        add("## Hidden instructions in descriptions\n")
+        add("Text the server shows the model. A description should describe, not command; these do more.\n")
+        for concern in concerns:
+            add(f"### {concern.rule} in `{concern.tool}` — {concern.confidence}\n")
+            add(f"`{concern.file}:{concern.line}`\n")
+            add("```")
+            add(concern.snippet)
+            add("```")
+            add(f"- **Why:** {concern.why}\n")
 
     if capabilities:
         add("## Capabilities (intended access, not bugs)\n")
