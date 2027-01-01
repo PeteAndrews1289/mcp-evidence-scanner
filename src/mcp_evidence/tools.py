@@ -8,6 +8,11 @@
     @register_tool("read_note")             a decorator the project wrote itself
     if method == "tools/call":              a project that answers MCP messages itself
     McpServer(call_tool=handler)            the same, with the handler passed to the project's own server class
+    @server.resource("note://{name}")       a resource; its URI template fills the function's parameters
+    @server.prompt()                        a prompt; the client fills its arguments
+    @server.read_resource()                 one handler that reads every resource (like call_tool for tools)
+
+Resources and prompts take client-controlled input just as tools do, so they are found the same way.
 
 A handler often looks tools up in a table such as {"read_note": read_note}, a list of ("read_note", read_note) pairs, or
 functions marked @register("read_note"), so we can read those too.
@@ -57,9 +62,14 @@ class ToolFinder:
         for node, scopes in _walk(module.tree):
             if isinstance(node, FUNCTION):
                 kinds = {_method_called(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list}
-                if kinds & {"tool", "call_tool"}:
+                # tool/resource/prompt each register one handler whose own parameters carry input
+                # (a resource's come from its URI template, a prompt's from the client). read_resource
+                # and get_prompt are the low-level catch-all handlers, like call_tool.
+                one_each = {"tool", "resource", "prompt"}
+                catch_all = {"call_tool", "read_resource", "get_prompt"}
+                if kinds & (one_each | catch_all):
                     owner = _class_around(module, scopes)
-                    tools.append(self._tool(module, node, owner, scopes, all_tools="call_tool" in kinds))
+                    tools.append(self._tool(module, node, owner, scopes, all_tools=bool(kinds & catch_all)))
                 elif any(_plain_name(d) == "register_tool" for d in node.decorator_list):
                     label = next(_label(d) for d in node.decorator_list if _plain_name(d) == "register_tool")
                     tools.append(self._tool(module, node, _class_around(module, scopes), scopes, label))
