@@ -188,7 +188,13 @@ that follows redirects goes there by itself, and nobody checks the second addres
 9. **Separate "is" from "picks".** In `open(name)` the input *is* the path. In `open(FILES[name])` it only picks one, and the
    path comes from `FILES`. The second is much less likely to be a bug, so it gets low confidence (`_choice()`). It is
    not hidden, because of pair 11. Only a list written in the code, which nothing changes, counts as proof.
-10. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
+10. **Follow an abstract method into its subclasses.** When input reaches a method on a value typed as an abstract
+   base -- a pluggable backend such as `self._backend.execute(cmd)` where `_backend` is a `SandboxBackend` -- the real
+   code is in the subclasses, and we cannot tell which one runs. Rather than go blind, the scanner follows *every*
+   concrete implementation it can find (`concrete_overrides()`), and caps any finding at medium confidence, saying it
+   was "reached through one of several possible implementations". With no concrete implementation, it stays a blind
+   spot. Seeing into the backends means it also reports, honestly, whatever it then cannot follow *inside* them.
+11. **Admit blind spots.** If tool input goes into a call the scanner cannot follow, or a tool is registered in a way
    it does not know, it says so. Without this, "0 vulnerabilities" looks like "safe" when it may mean "could not see".
    The input can also be *inside* an object, as in `make(path).save()`. If `save()` is the project's own method, that call is listed too.
    For names that everyday objects share, such as `get()`, it only prints a count. Listing all of them hid the ones that mattered.

@@ -217,6 +217,7 @@ class _ToolScan:
         self.reports = []
         self.unknown_calls = set()
         self.assumed_harmless = set()
+        self.speculative = 0  # >0 while following one of several possible implementations of an abstract method
 
     def run(self):
         args = self.tool.function.args
@@ -877,9 +878,22 @@ class _ToolScan:
         and, for an __init__, the fields that did not get any input.
         """
         module, helper = target.module, target.function
-        if _is_placeholder(helper) or self.depth >= MAX_CALL_DEPTH:
+        nothing = ({}, None, {}, True, frozenset())
+        if _is_placeholder(helper):
+            # An abstract method: the real code is in the subclasses. Follow each one we can find,
+            # at reduced confidence, rather than going blind -- but still blind if there are none.
+            extras = self._override_targets(target, helper)
+            if not extras:
+                self._note_unknown_call(call, state)
+                return {}, nothing
+            self.speculative += 1
+            for extra in extras:
+                self._follow(extra, call, state)
+            self.speculative -= 1
+            return {}, nothing
+        if self.depth >= MAX_CALL_DEPTH:
             self._note_unknown_call(call, state)
-            return {}, ({}, None, {}, True, frozenset())
+            return {}, nothing
         inside, types = self._arguments(target, call, state)
         # The same helper with the same kind of input gives the same answer, so walk it only once.
         facts = frozenset(
@@ -887,7 +901,7 @@ class _ToolScan:
             for name, t in inside.items()
         )
         classes = frozenset((name, t.module.name, t.node.name) for name, t in types.items() if t)
-        key = (self.name, module.name, helper.lineno, helper.col_offset, facts, classes)
+        key = (self.name, module.name, helper.lineno, helper.col_offset, facts, classes, bool(self.speculative))
         self.files.add(module.path)
         number = self.numbers.setdefault(key, len(self.numbers))
         for name, taint in inside.items():
@@ -914,6 +928,16 @@ class _ToolScan:
         for review in self.reviewed.get(helper, ()) if inside else ():
             proof = self._trust(review, target, call, inside, proof)
         return inside, proof
+
+    def _override_targets(self, target, helper):
+        """When `helper` is an abstract method, the concrete implementations in the owner's subclasses."""
+        if not target.owner:
+            return []
+        targets = []
+        for sub, module, method in self.classes.concrete_overrides(target.owner, helper.name):
+            if method is not helper and not _is_placeholder(method):
+                targets.append(target._replace(module=module, function=method, owner=sub))
+        return targets
 
     def _trust(self, review, target, call, inside, proof):
         """Add what a person said about this helper, but only if the call is the kind they were asked about."""
@@ -1073,6 +1097,9 @@ class _ToolScan:
                 why += " It would not see redirects, and the scanner cannot tell whether this follows them."
         if rule in taint.unlikely_for:
             confidence, why = "low", taint.unlikely_why
+        if self.speculative and confidence == "high":
+            confidence = "medium"
+            why += " Reached through one of several possible implementations; the scanner cannot tell which one runs."
         steps = [f"{name} ({where})" for where, name in taint.steps]
         steps[0] = f"tool input {steps[0]}"
         steps.append(f"{ast.unparse(call.func)}() ({self._where(call.lineno)})")

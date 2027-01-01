@@ -88,6 +88,28 @@ class Classes:
                     return module, item
         return None
 
+    def subclasses(self, owner):
+        """Every class in the project that inherits from `owner` (directly or through others)."""
+        self._look_at_objects()  # fills self._all_classes
+        return [ref for ref in self._all_classes if ref != owner and owner in self.family(ref)]
+
+    def concrete_overrides(self, owner, name):
+        """(subclass, module, method) for each subclass that defines `name` itself.
+
+        Used when `owner`.`name` is an abstract method: the real work is in the subclasses, and without
+        a clue which one runs we would rather follow them all (at reduced confidence) than go blind.
+        """
+        found, seen = [], set()
+        for sub in self.subclasses(owner):
+            for module, node in self.family(sub):
+                item = next((i for i in node.body if isinstance(i, FUNCTION) and i.name == name), None)
+                if item and id(item) not in seen:
+                    seen.add(id(item))
+                    found.append((sub, module, item))
+                if item:
+                    break  # the nearest definition in this subclass's family wins
+        return found
+
     def target(self, module, func, names, depth=0) -> Target | None:
         """Where does calling `func` go? None means it leaves the project, or we cannot tell."""
         if isinstance(func, ast.Attribute):
