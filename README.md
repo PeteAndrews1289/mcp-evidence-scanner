@@ -34,6 +34,8 @@ python -m venv .venv
 .\.venv\Scripts\mcp-evidence.exe scan path\to\server --decisions my-decisions.jsonl
 .\.venv\Scripts\mcp-evidence.exe scan owner/name --report scan.md        # also save the findings as Markdown
 .\.venv\Scripts\mcp-evidence.exe scan owner/name --sarif scan.sarif      # also save SARIF, for GitHub code scanning / CI
+.\.venv\Scripts\mcp-evidence.exe survey owner/one owner/two path\to\three # scan many, ranked worst-first
+.\.venv\Scripts\mcp-evidence.exe survey --from targets.txt --out results\  # a report and SARIF per server
 .\.venv\Scripts\mcp-evidence.exe evaluate corpus
 .\.venv\Scripts\python.exe -m pytest
 ```
@@ -47,6 +49,17 @@ you dismissed or a review settled is a *suppressed* result, and the blind spots 
 
 `scan` exits with 0 if it finds nothing and noticed no blind spots, 1 if it finds vulnerabilities, 2 if a file
 could not be scanned, and 3 if it found nothing but could not see everything.
+
+### Surveying many servers
+
+`survey` scans a list of servers — folders, git URLs or `owner/name`, given as arguments or with `--from FILE`
+(one per line) — and prints a **worst-first leaderboard**: risk, tools found, taint findings by confidence
+(high/medium/low), hidden-instruction concerns (high in parentheses), and how much was out of sight. The aim is
+to turn a field of repositories into the few worth reading yourself. A server the scanner is mostly blind to is
+ranked as `blind`, never quietly as `clean`. One repository that cannot be cloned or read is shown as `error` and
+does not stop the rest. With `--out DIR` it writes a full report and SARIF for each server (named after it) plus a
+`leaderboard.md`. It exits 1 if any server has a high-confidence finding. Scanning is static — no server's code is
+ever run — so pointing it at strangers' repositories is safe; the clones are shallow and read only.
 
 ### In CI
 

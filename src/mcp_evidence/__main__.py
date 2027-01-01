@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import decisions, descriptions, fetch, report, reviews, sarif
+from . import decisions, descriptions, fetch, report, reviews, sarif, survey
 from .evaluate import evaluate
 from .project import Project
 from .scanner import scan_project
@@ -293,6 +293,23 @@ def print_assumptions(spots):
     print("  Everyday Python objects have methods with these names, but so do this project's own classes.")
 
 
+def survey_command(targets: list[str], from_file: Path | None, out: Path | None) -> int:
+    """Scan many servers and print a worst-first leaderboard. Exit 1 if any server has a high-confidence finding."""
+    gathered = list(targets)
+    if from_file:
+        gathered += [line.strip() for line in from_file.read_text(encoding="utf-8").splitlines()
+                     if line.strip() and not line.strip().startswith("#")]
+    if not gathered:
+        print("Give at least one target, or --from FILE.", file=sys.stderr)
+        return 2
+    summaries = survey.run(gathered, out)
+    print(survey.table(summaries))
+    if out:
+        (out / "leaderboard.md").write_text(survey.leaderboard_markdown(summaries), encoding="utf-8")
+        print(f"\nPer-server reports and a leaderboard written to {out}")
+    return 1 if any(s.ok and (s.taint["high"] or s.concern_high) for s in summaries) else 0
+
+
 def evaluate_command(corpus: Path) -> int:
     score = evaluate(corpus)
 
@@ -337,6 +354,10 @@ def main() -> int:
     review.add_argument("--reason", required=True)
     review.add_argument("--decisions", type=Path, metavar="FILE", required=True)
     commands.add_parser("evaluate", help="score against a labelled corpus").add_argument("corpus", type=Path)
+    survey_cmd = commands.add_parser("survey", help="scan many servers and rank them worst-first")
+    survey_cmd.add_argument("targets", nargs="*", help="folders, git URLs, or GitHub owner/name")
+    survey_cmd.add_argument("--from", dest="from_file", type=Path, metavar="FILE", help="read targets from a file, one per line")
+    survey_cmd.add_argument("--out", type=Path, metavar="DIR", help="also write a report and SARIF per server, and a leaderboard")
     args = parser.parse_args()
     try:
         if args.command == "scan":
@@ -352,6 +373,8 @@ def main() -> int:
                 args.target, args.place, args.decisions, given=args.input, makes_safe=args.makes_safe, rule=args.rule,
                 verdict=args.verdict, reason=args.reason,
             )
+        if args.command == "survey":
+            return survey_command(args.targets, args.from_file, args.out)
         return evaluate_command(args.corpus)
     except (decisions.DecisionError, fetch.CloneError, OSError) as error:
         print(error, file=sys.stderr)
