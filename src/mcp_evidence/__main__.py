@@ -2,11 +2,12 @@
 and `evaluate` scores the scanner itself."""
 
 import argparse
+import json
 import sys
 from collections import Counter
 from pathlib import Path
 
-from . import decisions, fetch, report, reviews
+from . import decisions, fetch, report, reviews, sarif
 from .evaluate import evaluate
 from .project import Project
 from .scanner import scan_project
@@ -26,7 +27,7 @@ def read_target(target: Path) -> Project | None:
     return project
 
 
-def scan_command(target: Path, log: Path | None = None, shown=None, report_to: Path | None = None) -> int:
+def scan_command(target: Path, log: Path | None = None, shown=None, report_to: Path | None = None, sarif_to: Path | None = None) -> int:
     """Exit code: 0 nothing found, 1 vulnerabilities, 2 a file could not be scanned, 3 blind spots.
 
     Findings that a person has dismissed, or that a function they reviewed takes care of, do not count.
@@ -100,6 +101,10 @@ def scan_command(target: Path, log: Path | None = None, shown=None, report_to: P
             encoding="utf-8",
         )
         print(f"\nReport written to {report_to}")
+    if sarif_to:
+        document = sarif.document(shown or target, project, result, open_findings, capabilities, dismissed, settled)
+        sarif_to.write_text(json.dumps(document, indent=2), encoding="utf-8")
+        print(f"SARIF written to {sarif_to}")
     if project.unreadable:
         return 2
     return 1 if vulnerabilities else 3 if result.has_blind_spots else 0
@@ -299,6 +304,7 @@ def main() -> int:
     # Never looked for automatically: a server could ship a file that dismisses its own vulnerabilities.
     scan.add_argument("--decisions", type=Path, metavar="FILE", help="your log of earlier decisions")
     scan.add_argument("--report", type=Path, metavar="FILE", help="also write the findings as a Markdown file")
+    scan.add_argument("--sarif", type=Path, metavar="FILE", help="also write the findings as SARIF 2.1.0")
     decide = commands.add_parser("decide", help="record what you decided about a finding, and why")
     decide.add_argument("target", type=Path)
     decide.add_argument("place", help="the finding, such as server.py:12")
@@ -325,8 +331,8 @@ def main() -> int:
             url = fetch.repo_url(args.target)
             if url:
                 with fetch.cloned(url) as folder:
-                    return scan_command(folder, args.decisions, shown=url, report_to=args.report)
-            return scan_command(Path(args.target), args.decisions, report_to=args.report)
+                    return scan_command(folder, args.decisions, shown=url, report_to=args.report, sarif_to=args.sarif)
+            return scan_command(Path(args.target), args.decisions, report_to=args.report, sarif_to=args.sarif)
         if args.command == "decide":
             return decide_command(args.target, args.place, args.verdict, args.reason, args.decisions, args.rule)
         if args.command == "review":
