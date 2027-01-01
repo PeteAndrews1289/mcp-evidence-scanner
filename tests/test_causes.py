@@ -328,5 +328,6 @@ def helper(name):
     (tmp_path / "server.py").write_text(source)
     scan_command(tmp_path)
     output = capsys.readouterr().out
-    assert "(confidence: high)" in output.splitlines()[0]
+    first_finding = next(line for line in output.splitlines() if line.startswith("VULNERABLE"))
+    assert "(confidence: high)" in first_finding
     assert "server.py:11 (medium, tool one)" in output

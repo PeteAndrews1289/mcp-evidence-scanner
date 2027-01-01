@@ -246,6 +246,14 @@ set, but the scanner cannot. So `review` lets you judge that function once. This
 
 ## 6. What the score means
 
+### Reading a scan
+
+A scan leads with a headline: what was scanned, how many tools were found, and a one-line verdict such as
+`3 likely real  |  87 to review  |  4 low confidence`. When anything was out of sight a `Partly blind` line follows
+(or `BLIND`, when no tools were found at all). That line is the point of leading with it: in a bare count, "nothing
+found" and "could not see" look the same, so the verdict always carries its own blind spots. The detail, grouped by
+cause, comes below, and the same numbers repeat in the footer that tools and tests read.
+
 - **Precision:** of everything reported, how much was real? Low precision means people start ignoring the tool.
 - **Recall:** of everything real, how much was reported? Low recall means false reassurance.
 

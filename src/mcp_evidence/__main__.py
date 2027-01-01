@@ -68,6 +68,8 @@ def scan_command(target: Path, log: Path | None = None) -> int:
             notes[id(finding)] = f"{said}: {describe(decision)}"
     open_findings.sort(key=lambda finding: decisions.CONFIDENCE.index(finding.best.confidence))
     causes = decisions.by_cause(open_findings)
+    files = len(project.modules) + len(project.unreadable)
+    print_headline(target, files, result, open_findings, causes, dismissed, settled)
     for findings in causes:
         print_cause(findings, notes)
     for finding in capabilities:
@@ -95,6 +97,47 @@ def scan_command(target: Path, log: Path | None = None) -> int:
     if project.unreadable:
         return 2
     return 1 if vulnerabilities else 3 if result.has_blind_spots else 0
+
+
+def print_headline(target, files, result, open_findings, causes, dismissed, settled):
+    """Lead with the answer: what was scanned, and a one-line verdict that never hides a blind spot.
+
+    Printed before the detail so a reader sees the shape of the result first. It repeats what the
+    footer counts; the footer stays because tools and tests read it, and a summary is worth saying twice.
+    """
+    names = {"high": "likely real", "medium": "to review", "low": "low confidence"}
+    counts = Counter(finding.best.confidence for finding in open_findings)
+    parts = [f"{counts[level]} {names[level]}" for level in decisions.CONFIDENCE if counts[level]]
+    rule = "=" * 70
+    print(rule)
+    print(f"Scan of {target}")
+    print(f"{files} Python file{'s' * (files != 1)}  |  {result.tools} tool{'s' * (result.tools != 1)} found")
+    if open_findings:
+        verdict = "  |  ".join(parts)
+        if len(causes) < len(open_findings):
+            verdict += f"  (from {len(causes)} root cause{'s' * (len(causes) != 1)})"
+        print(f"Verdict: {verdict}")
+    else:
+        print("Verdict: nothing found in the code that could be read")
+    aside = []
+    if dismissed:
+        aside.append(f"{len(dismissed)} dismissed by you")
+    if settled:
+        aside.append(f"{sum(map(len, settled.values()))} settled by your reviews")
+    if aside:
+        print("         " + "  |  ".join(aside))
+    blind_tools, blind_calls = len(result.unknown_tools), len(result.unknown_calls)
+    if not result.tools:
+        print("BLIND: no tools were found, so nothing was checked -- '0 findings' here means 'could not see'.")
+    elif blind_tools or blind_calls:
+        bits = []
+        if blind_tools:
+            bits.append(f"{blind_tools} tool registration{'s' * (blind_tools != 1)} not understood")
+        if blind_calls:
+            bits.append(f"{blind_calls} call{'s' * (blind_calls != 1)} not followed")
+        print(f"Partly blind: {' and '.join(bits)} -- there may be more the scanner cannot see.")
+    print(rule)
+    print()
 
 
 def print_cause(findings, notes):
