@@ -1,0 +1,42 @@
+name: scan
+
+# Runs the scanner and sends the findings to this repository's Security tab
+# (code scanning). On a push it scans the bundled corpus as a live demonstration;
+# run it by hand (Actions -> scan -> Run workflow) to point it at any folder,
+# git URL, or GitHub owner/name.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Folder, git URL, or owner/name to scan"
+        default: corpus
+
+permissions:
+  contents: read
+  security-events: write          # required to upload SARIF to code scanning
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install .
+      - name: Scan
+        # The target is bound through env, never interpolated into the shell, so a
+        # crafted workflow input cannot inject a command. scan exits non-zero when it
+        # finds something, so let the step continue to the upload below.
+        env:
+          TARGET: ${{ inputs.target }}
+        run: mcp-evidence scan "${TARGET:-corpus}" --sarif scan.sarif
+        continue-on-error: true
+      - name: Upload SARIF to code scanning
+        if: always() && hashFiles('scan.sarif') != ''
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063  # v3
+        with:
+          sarif_file: scan.sarif

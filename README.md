@@ -47,6 +47,14 @@ you dismissed or a review settled is a *suppressed* result, and the blind spots 
 `scan` exits with 0 if it finds nothing and noticed no blind spots, 1 if it finds vulnerabilities, 2 if a file
 could not be scanned, and 3 if it found nothing but could not see everything.
 
+### In CI
+
+`.github/workflows/scan.yml` runs the scanner and uploads the SARIF to the repository's Security tab, so findings
+show up as code-scanning alerts. On a push it scans the bundled corpus as a demonstration; run it by hand (Actions →
+scan → Run workflow) with a folder, git URL, or `owner/name` to scan any MCP server. The workflow binds that input
+through an environment variable rather than into the shell, so the target cannot inject a command. To turn it into a
+gate, drop `continue-on-error` so a run with findings fails the job.
+
 | Confidence | What it means |
 |---|---|
 | High | Input reaches the dangerous call, and no check was seen |
