@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from . import decisions, reviews
+from . import decisions, fetch, reviews
 from .evaluate import evaluate
 from .project import Project
 from .scanner import scan_project
@@ -26,7 +26,7 @@ def read_target(target: Path) -> Project | None:
     return project
 
 
-def scan_command(target: Path, log: Path | None = None) -> int:
+def scan_command(target: Path, log: Path | None = None, shown=None) -> int:
     """Exit code: 0 nothing found, 1 vulnerabilities, 2 a file could not be scanned, 3 blind spots.
 
     Findings that a person has dismissed, or that a function they reviewed takes care of, do not count.
@@ -69,7 +69,7 @@ def scan_command(target: Path, log: Path | None = None) -> int:
     open_findings.sort(key=lambda finding: decisions.CONFIDENCE.index(finding.best.confidence))
     causes = decisions.by_cause(open_findings)
     files = len(project.modules) + len(project.unreadable)
-    print_headline(target, files, result, open_findings, causes, dismissed, settled)
+    print_headline(shown or target, files, result, open_findings, causes, dismissed, settled)
     for findings in causes:
         print_cause(findings, notes)
     for finding in capabilities:
@@ -289,7 +289,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="mcp-evidence", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan a Python MCP server")
-    scan.add_argument("target", type=Path)
+    scan.add_argument("target", help="a folder, a git URL, or a GitHub owner/name")
     # Never looked for automatically: a server could ship a file that dismisses its own vulnerabilities.
     scan.add_argument("--decisions", type=Path, metavar="FILE", help="your log of earlier decisions")
     decide = commands.add_parser("decide", help="record what you decided about a finding, and why")
@@ -315,7 +315,11 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "scan":
-            return scan_command(args.target, args.decisions)
+            url = fetch.repo_url(args.target)
+            if url:
+                with fetch.cloned(url) as folder:
+                    return scan_command(folder, args.decisions, shown=url)
+            return scan_command(Path(args.target), args.decisions)
         if args.command == "decide":
             return decide_command(args.target, args.place, args.verdict, args.reason, args.decisions, args.rule)
         if args.command == "review":
@@ -324,7 +328,7 @@ def main() -> int:
                 verdict=args.verdict, reason=args.reason,
             )
         return evaluate_command(args.corpus)
-    except (decisions.DecisionError, OSError) as error:
+    except (decisions.DecisionError, fetch.CloneError, OSError) as error:
         print(error, file=sys.stderr)
         return 2
 
