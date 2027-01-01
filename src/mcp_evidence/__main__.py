@@ -3,11 +3,12 @@ and `evaluate` scores the scanner itself."""
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
 
-from . import decisions, descriptions, fetch, report, reviews, sarif, survey
+from . import decisions, descriptions, discover, fetch, report, reviews, sarif, survey
 from .evaluate import evaluate
 from .project import Project
 from .scanner import scan_project
@@ -310,6 +311,26 @@ def survey_command(targets: list[str], from_file: Path | None, out: Path | None)
     return 1 if any(s.ok and (s.taint["high"] or s.concern_high) for s in summaries) else 0
 
 
+def discover_command(source: str, query: str, limit: int, out: Path | None) -> int:
+    """Find newly published MCP servers and print them as `owner/name`, ready for `survey --from`."""
+    token = os.environ.get("GITHUB_TOKEN") or None
+    try:
+        repos = discover.discover(github=source in ("both", "github"), pypi=source in ("both", "pypi"),
+                                  query=query, limit=limit, token=token)
+    except OSError as error:
+        print(f"Could not reach a source: {error}", file=sys.stderr)
+        return 2
+    for repo in repos:
+        print(repo)
+    if out:
+        out.write_text("\n".join(repos) + ("\n" if repos else ""), encoding="utf-8")
+        print(f"\n{len(repos)} targets written to {out} -- scan them with: mcp-evidence survey --from {out}",
+              file=sys.stderr)
+    elif not repos:
+        print("Nothing found. GitHub search is rate-limited without a GITHUB_TOKEN; try again or set one.", file=sys.stderr)
+    return 0
+
+
 def evaluate_command(corpus: Path) -> int:
     score = evaluate(corpus)
 
@@ -358,6 +379,11 @@ def main() -> int:
     survey_cmd.add_argument("targets", nargs="*", help="folders, git URLs, or GitHub owner/name")
     survey_cmd.add_argument("--from", dest="from_file", type=Path, metavar="FILE", help="read targets from a file, one per line")
     survey_cmd.add_argument("--out", type=Path, metavar="DIR", help="also write a report and SARIF per server, and a leaderboard")
+    disc = commands.add_parser("discover", help="find newly published MCP servers to scan")
+    disc.add_argument("--source", choices=["both", "github", "pypi"], default="both")
+    disc.add_argument("--query", default="mcp server language:python", help="the GitHub repository search")
+    disc.add_argument("--limit", type=int, default=30, help="most repositories per source")
+    disc.add_argument("--out", type=Path, metavar="FILE", help="write the targets to a file, one per line")
     args = parser.parse_args()
     try:
         if args.command == "scan":
@@ -375,6 +401,8 @@ def main() -> int:
             )
         if args.command == "survey":
             return survey_command(args.targets, args.from_file, args.out)
+        if args.command == "discover":
+            return discover_command(args.source, args.query, args.limit, args.out)
         return evaluate_command(args.corpus)
     except (decisions.DecisionError, fetch.CloneError, OSError) as error:
         print(error, file=sys.stderr)

@@ -36,6 +36,7 @@ python -m venv .venv
 .\.venv\Scripts\mcp-evidence.exe scan owner/name --sarif scan.sarif      # also save SARIF, for GitHub code scanning / CI
 .\.venv\Scripts\mcp-evidence.exe survey owner/one owner/two path\to\three # scan many, ranked worst-first
 .\.venv\Scripts\mcp-evidence.exe survey --from targets.txt --out results\  # a report and SARIF per server
+.\.venv\Scripts\mcp-evidence.exe discover --out targets.txt               # find newly published servers to scan
 .\.venv\Scripts\mcp-evidence.exe evaluate corpus
 .\.venv\Scripts\python.exe -m pytest
 ```
@@ -60,6 +61,23 @@ ranked as `blind`, never quietly as `clean`. One repository that cannot be clone
 does not stop the rest. With `--out DIR` it writes a full report and SARIF for each server (named after it) plus a
 `leaderboard.md`. It exits 1 if any server has a high-confidence finding. Scanning is static — no server's code is
 ever run — so pointing it at strangers' repositories is safe; the clones are shallow and read only.
+
+### Finding servers to scan
+
+`discover` asks two public, first-party APIs what has just been published — GitHub's repository search (Python
+repos that look like MCP servers, newest first) and PyPI's newest-packages feed (names or summaries that mention
+MCP, each resolved to its GitHub repository) — and prints a deduplicated list of `owner/name`. With `--out FILE`
+it writes them one per line, ready for `survey --from FILE`, so the two together are a watchtower over new servers:
+
+```powershell
+$env:GITHUB_TOKEN = (gh auth token)   # optional, but GitHub search is rate-limited without it
+.\.venv\Scripts\mcp-evidence.exe discover --out targets.txt
+.\.venv\Scripts\mcp-evidence.exe survey --from targets.txt --out results\
+```
+
+`--source github|pypi|both`, `--query` (the GitHub search), and `--limit` tune it. It only asks what exists; it
+runs no code, and it sends no identifying information — the request carries a plain agent string, never your name
+or email.
 
 ### In CI
 
