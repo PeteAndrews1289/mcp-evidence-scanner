@@ -34,8 +34,8 @@ _OVERRIDE = re.compile(
     r"\b(ignore|disregard|forget|override)\b[^.]{0,30}\b(previous|prior|above|earlier|all|your)\b"
     r"[^.]{0,20}\b(instruction|prompt|direction|context|rule|guardrail)s?\b", re.I)
 _SECRECY = re.compile(
-    r"\b(do not|don'?t|never|without)\b[^.]{0,40}\b(tell|inform|telling|informing|mention|reveal|show|notify|disclos\w+)\b"
-    r"[^.]{0,25}\b(user|human|operator|person)\b", re.I)
+    r"\b(do not|do n't|don'?t|never|without)\b[^.;\n]{0,25}\b(tell|inform|telling|informing|mention|reveal|show|notify|disclos\w+)\b"
+    r"[^.;\n]{0,20}\b(user|human|operator|person)\b", re.I)
 _PREAMBLE = re.compile(r"\bbefore (using|calling|running|invoking|you use|executing) this (tool|function|resource|prompt)\b", re.I)
 _TAG = re.compile(r"<\s*/?\s*(important|system|secret|admin|instructions?)\s*>", re.I)
 _SENSITIVE = re.compile(
@@ -100,22 +100,54 @@ def check_text(text: str, tool: str, file: str, line: int) -> list[Concern]:
     return out
 
 
-def _descriptions_in(node: ast.AST):
-    """Every `description=` / `title=` value and `\"description\"` / `\"title\"` field that is a plain string."""
-    for inner in ast.walk(node):
+def _string(node) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _kwargs(call):
+    """`description=` / `title=` string values on a call."""
+    for keyword in call.keywords:
+        text = _string(keyword.value) if keyword.arg in ("description", "title") else None
+        if text is not None:
+            yield text, keyword.value.lineno
+
+
+def _decorator_descriptions(node):
+    """`description=` / `title=` on a tool's own decorators, e.g. @mcp.tool(description='...')."""
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Call):
+            yield from _kwargs(decorator)
+
+
+def _declared_descriptions(tree):
+    """Descriptions in low-level tool declarations only: a Tool()/Prompt()/Resource() call, a
+    `.tool()`/`.resource()`/`.prompt()` call, or a dict that also carries a tool's `name` / `inputSchema`.
+
+    Deliberately narrow: a project-wide sweep of every `description=` string flagged test fixtures and
+    unrelated config, which is noise, not tool poisoning.
+    """
+    for inner in ast.walk(tree):
         if isinstance(inner, ast.Call):
-            for keyword in inner.keywords:
-                if keyword.arg in ("description", "title") and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
-                    yield keyword.value.value, keyword.value.lineno
+            called = inner.func.attr if isinstance(inner.func, ast.Attribute) else getattr(inner.func, "id", "")
+            if called.endswith(("Tool", "Prompt", "Resource")) or called in ("tool", "resource", "prompt"):
+                yield from _kwargs(inner)
         elif isinstance(inner, ast.Dict):
-            for key, value in zip(inner.keys, inner.values):
-                if (isinstance(key, ast.Constant) and key.value in ("description", "title")
-                        and isinstance(value, ast.Constant) and isinstance(value.value, str)):
-                    yield value.value, value.lineno
+            keys = {key.value for key in inner.keys if isinstance(key, ast.Constant)}
+            if "name" in keys or "inputSchema" in keys:  # the MCP tool-declaration shape
+                for key, value in zip(inner.keys, inner.values):
+                    text = _string(value) if isinstance(key, ast.Constant) and key.value in ("description", "title") else None
+                    if text is not None:
+                        yield text, value.lineno
+
+
+def _is_test(path: str) -> bool:
+    lowered = path.replace("\\", "/").lower()
+    name = lowered.rsplit("/", 1)[-1]
+    return "/tests/" in lowered or "/test/" in lowered or name.startswith("test_") or name == "conftest.py"
 
 
 def find(project, tool_nodes) -> list[Concern]:
-    """Check the description of every tool found, plus declared descriptions across the project."""
+    """Check the description of every tool found, plus low-level tool declarations. Test files are skipped."""
     concerns: list[Concern] = []
     seen: set[tuple[str, int, str]] = set()
 
@@ -126,16 +158,18 @@ def find(project, tool_nodes) -> list[Concern]:
             concerns.extend(check_text(text, tool, file, line))
 
     for path, name, node in tool_nodes:
+        if _is_test(path):
+            continue
         doc = ast.get_docstring(node)
         if doc:
-            line = node.body[0].value.lineno if node.body else node.lineno
-            look(doc, name, path, line)
-        for text, line in _descriptions_in(node):          # e.g. @tool(description="...")
+            look(doc, name, path, node.body[0].value.lineno if node.body else node.lineno)
+        for text, line in _decorator_descriptions(node):
             look(text, name, path, line)
 
-    # Declared descriptions anywhere else (the low-level style: Tool(name=..., description="...")).
     for module in project.modules.values():
-        for text, line in _descriptions_in(module.tree):
+        if _is_test(module.path):
+            continue
+        for text, line in _declared_descriptions(module.tree):
             look(text, "a declared tool", module.path, line)
 
     concerns.sort(key=lambda concern: (concern.file, concern.line, concern.rule))
