@@ -153,7 +153,8 @@ def scan_project(project: Project, reviewed=None) -> ScanResult:
 
     # A handler that looks up which function to run: find the functions it could be choosing from.
     listed, options = 0, []
-    if any(walk.looks_up_functions for walk in handlers):
+    looks_up = any(walk.looks_up_functions for walk in handlers)
+    if looks_up:
         if own_way:
             for module in project.modules.values():
                 tools, unknown = finder.marked(module)
@@ -164,6 +165,13 @@ def scan_project(project: Project, reviewed=None) -> ScanResult:
     if result.unknown_tools:  # a registration may take its functions from a list
         options += [tool for module in project.modules.values() for tool in finder.pairs(module)]
     listed += sum(scan(tool) is not None for tool in options)
+    # Functions marked @register_module("file.copy") are probably tools too. If we never got to them, say so.
+    if own_way and not looks_up:
+        for module in project.modules.values():
+            tools, unknown = finder.marked(module)
+            result.unknown_tools += unknown
+            for tool in tools:
+                result.unknown_tools.append(BlindSpot(tool.module.path, tool.function.lineno, f"{tool.name} (marked, never reached)"))
     result.tools += listed + sum(len(walk.names_seen) or (0 if listed else 1) for walk in handlers)
 
     result.reports.sort(key=lambda report: (report.file, report.line, report.tool))

@@ -161,6 +161,8 @@ that follows redirects goes there by itself, and nobody checks the second addres
    For a handler that runs every tool, `if name == "read_note"` or a lookup table shows which tool is which.
    **A tool that is never found is never checked,** however good the rest is. That caused three of the four bugs missed in the second
    fresh test, where projects had written their own way of registering tools.
+   It happened again with a newer version of a server we had already scanned: the code was rearranged, and 291 tools became 1.
+   So functions that are marked as registered, but that the scanner never reaches, are now listed as blind spots.
 3. **Mark the inputs as tainted.** Types such as `int` are skipped, because the MCP SDK rejects anything else.
 4. **Follow the taint.** In `command = f"git log {branch}"`, `branch` is tainted, so `command` is too.
 5. **Look for sinks.** A sink is a dangerous call. Tainted value plus sink equals a finding.
@@ -307,6 +309,7 @@ Answer out loud, without scrolling up. Notice where you get stuck, and go back t
 27. Why is a list of 12,000 blind spots almost as bad as no list?
 28. You reviewed `check()` and nobody edited it. Why might the scanner still ask you to look again?
 29. Two servers have the same URL check. One uses `httpx.get(url)`, the other `requests.get(url)`. Why is only one of them vulnerable?
+30. A scan of version 1 lists 90 findings. Version 2 lists none. Name two explanations, and say how you would tell them apart.
 
 Then try it for real: change `corpus/02_file_path/fixed.py` so the check comes before `resolve()`. Predict what
 the tests and the scanner will each say, run both, and change it back.

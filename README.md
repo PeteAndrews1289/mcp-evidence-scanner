@@ -144,7 +144,7 @@ MCP client: the attack must work on the first and fail on the second.
 - If a call like `x.get()` could be a dictionary or one of the project's own classes, the scanner assumes the dictionary. It prints how many times it did
   that, but this does not count as a blind spot, so it does not change the exit code.
 - Tools are found through `@server.tool()`, `server.tool()(function)`, `add_tool()`, the SDK's low-level `Server`, and a project's
-  own `register_tool()`. For a project that answers MCP messages without the SDK, it makes a best guess. If it cannot tell which function is being registered, it lists a blind spot. Resources and prompts can take input
+  own `register_tool()`. For a project that answers MCP messages without the SDK, it makes a best guess. If it cannot tell which function is being registered, or a function marked as registered is never reached, it lists a blind spot. Resources and prompts can take input
   too, but are not checked or listed.
 - It understands helpers that answer yes or no only when the answer comes from a check it knows. Others, such as
   matching an ID against a pattern, get medium confidence.

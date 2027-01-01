@@ -7,6 +7,7 @@
     Server("name", on_call_tool=handler)    the same thing in version 2 of the SDK
     @register_tool("read_note")             a decorator the project wrote itself
     if method == "tools/call":              a project that answers MCP messages itself
+    McpServer(call_tool=handler)            the same, with the handler passed to the project's own server class
 
 A handler often looks tools up in a table such as {"read_note": read_note}, a list of ("read_note", read_note) pairs, or
 functions marked @register("read_note"), so we can read those too.
@@ -223,8 +224,12 @@ def _registration(call):
         if inner == "call_tool":
             return call.args[0], None, {"all_tools": True}
     for keyword in call.keywords:
-        if keyword.arg == "on_call_tool" and not (isinstance(keyword.value, ast.Constant)):
+        if isinstance(keyword.value, ast.Constant):
+            continue
+        if keyword.arg == "on_call_tool":
             return keyword.value, None, {"all_tools": True, "skip_first": True}
+        if keyword.arg == "call_tool":  # not the SDK, so nothing is known about its parameters
+            return keyword.value, None, {"all_tools": True, "last_resort": True}
     return None
 
 

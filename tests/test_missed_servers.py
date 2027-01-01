@@ -195,3 +195,38 @@ def test_an_assert_lowers_confidence_but_does_not_hide_the_finding():
 @pytest.mark.parametrize("check", ["assert p.exists()", "assert x", "assert not p.is_relative_to(ROOT)", "assert p.is_relative_to(x)"])
 def test_an_assert_that_proves_nothing_changes_nothing(check):
     assert [level for _, _, level in found(scan(tool([CHECKED[0], check, CHECKED[2]])))] == ["high"]
+
+
+OWN_SERVER = """
+class Server:
+    call_tool: object
+
+async def answer(server, message):
+    if message["method"] == "tools/call":
+        return await server.call_tool(message["params"])
+
+async def run(params):
+    name = params["name"]
+    if name == "read":
+        return open(params["path"]).read()
+
+def main():
+    return Server(call_tool=run)
+"""
+
+
+def test_a_handler_passed_to_the_projects_own_server_class():
+    assert [name for name, _, _ in found(scan(OWN_SERVER))] == ["read"]
+
+
+def test_a_handler_for_the_projects_own_class_does_not_count_when_there_are_real_tools():
+    result = scan(OWN_SERVER + "@server.tool()\ndef t(x): pass")
+    assert (result.tools, found(result)) == (1, [])
+
+
+def test_marked_functions_that_are_never_reached_are_a_blind_spot():
+    """A new version of a real server went from 291 tools to 1, and the scanner printed 0 vulnerabilities."""
+    source = OWN_SERVER.replace("Server(call_tool=run)", "Server(run)") + "@register_module(module_id='file.read')\n" + READ
+    result = scan(source)
+    assert found(result) == []
+    assert ["file.read" in spot.code for spot in result.unknown_tools] == [True]
