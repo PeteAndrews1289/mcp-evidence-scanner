@@ -1,9 +1,10 @@
 name: scan
 
-# Runs the scanner and sends the findings to this repository's Security tab
-# (code scanning). On a push it scans the bundled corpus as a live demonstration;
-# run it by hand (Actions -> scan -> Run workflow) to point it at any folder,
-# git URL, or GitHub owner/name.
+# Runs the scanner and keeps its SARIF two ways: as a downloadable build artifact
+# (works on any repository), and as code-scanning alerts in the Security tab (needs a
+# public repo or GitHub Advanced Security). On a push it scans the bundled corpus as a
+# live demonstration; run it by hand (Actions -> scan -> Run workflow) to point it at
+# any folder, git URL, or GitHub owner/name.
 
 on:
   push:
@@ -16,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read                   # codeql upload reads the workflow run (required on private repos)
   security-events: write          # required to upload SARIF to code scanning
 
 jobs:
@@ -30,13 +32,23 @@ jobs:
       - name: Scan
         # The target is bound through env, never interpolated into the shell, so a
         # crafted workflow input cannot inject a command. scan exits non-zero when it
-        # finds something, so let the step continue to the upload below.
+        # finds something, so let the step continue to the uploads below.
         env:
           TARGET: ${{ inputs.target }}
         run: mcp-evidence scan "${TARGET:-corpus}" --sarif scan.sarif
         continue-on-error: true
-      - name: Upload SARIF to code scanning
+      - name: Keep the SARIF as a downloadable artifact
         if: always() && hashFiles('scan.sarif') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: scan-sarif
+          path: scan.sarif
+      - name: Send the SARIF to code scanning
+        # Populates the Security tab on public repos, or private repos with GitHub
+        # Advanced Security. Where that is unavailable the upload is rejected, so it
+        # does not fail the job -- the artifact above is always there to fall back on.
+        if: always() && hashFiles('scan.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063  # v3
         with:
           sarif_file: scan.sarif

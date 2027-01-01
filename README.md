@@ -49,11 +49,13 @@ could not be scanned, and 3 if it found nothing but could not see everything.
 
 ### In CI
 
-`.github/workflows/scan.yml` runs the scanner and uploads the SARIF to the repository's Security tab, so findings
-show up as code-scanning alerts. On a push it scans the bundled corpus as a demonstration; run it by hand (Actions →
-scan → Run workflow) with a folder, git URL, or `owner/name` to scan any MCP server. The workflow binds that input
-through an environment variable rather than into the shell, so the target cannot inject a command. To turn it into a
-gate, drop `continue-on-error` so a run with findings fails the job.
+`.github/workflows/scan.yml` runs the scanner and keeps its SARIF two ways: as a downloadable build artifact
+(`scan-sarif`, on any repository), and as code-scanning alerts in the Security tab (which needs a public repo or
+GitHub Advanced Security — on a private repo without it the upload is skipped, so use the artifact). On a push it
+scans the bundled corpus as a demonstration; run it by hand (Actions → scan → Run workflow) with a folder, git URL,
+or `owner/name` to scan any MCP server. The workflow binds that input through an environment variable rather than
+into the shell, so the target cannot inject a command. To turn it into a gate, drop the `continue-on-error` on the
+scan step so a run with findings fails the job.
 
 | Confidence | What it means |
 |---|---|
