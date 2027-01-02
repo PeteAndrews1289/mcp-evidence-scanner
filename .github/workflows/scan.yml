@@ -2,9 +2,10 @@ name: scan
 
 # Runs the scanner and keeps its SARIF two ways: as a downloadable build artifact
 # (works on any repository), and as code-scanning alerts in the Security tab (needs a
-# public repo or GitHub Advanced Security). On a push it scans the bundled corpus as a
-# live demonstration; run it by hand (Actions -> scan -> Run workflow) to point it at
-# any folder, git URL, or GitHub owner/name.
+# public repo or GitHub Advanced Security). On a push it scans examples/ -- one
+# deliberately vulnerable demo server -- so the Security tab shows a clean set of
+# intentional findings. Run it by hand (Actions -> scan -> Run workflow) to point it
+# at any folder, git URL, or GitHub owner/name.
 
 on:
   push:
@@ -13,7 +14,7 @@ on:
     inputs:
       target:
         description: "Folder, git URL, or owner/name to scan"
-        default: corpus
+        default: examples
 
 permissions:
   contents: read
@@ -35,7 +36,7 @@ jobs:
         # finds something, so let the step continue to the uploads below.
         env:
           TARGET: ${{ inputs.target }}
-        run: mcp-evidence scan "${TARGET:-corpus}" --sarif scan.sarif
+        run: mcp-evidence scan "${TARGET:-examples}" --sarif scan.sarif
         continue-on-error: true
       - name: Keep the SARIF as a downloadable artifact
         if: always() && hashFiles('scan.sarif') != ''

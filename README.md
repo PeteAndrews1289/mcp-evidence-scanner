@@ -84,7 +84,8 @@ or email.
 `.github/workflows/scan.yml` runs the scanner and keeps its SARIF two ways: as a downloadable build artifact
 (`scan-sarif`, on any repository), and as code-scanning alerts in the Security tab (which needs a public repo or
 GitHub Advanced Security — on a private repo without it the upload is skipped, so use the artifact). On a push it
-scans the bundled corpus as a demonstration; run it by hand (Actions → scan → Run workflow) with a folder, git URL,
+scans [`examples/`](examples) — one deliberately vulnerable demo server — so the Security tab shows a clean set of
+intentional findings; run it by hand (Actions → scan → Run workflow) with a folder, git URL,
 or `owner/name` to scan any MCP server. The workflow binds that input through an environment variable rather than
 into the shell, so the target cannot inject a command. To turn it into a gate, drop the `continue-on-error` on the
 scan step so a run with findings fails the job.
@@ -152,6 +153,14 @@ the score stays as it was. See [the second fresh test](docs/SECOND_FRESH_TEST.md
 
 **Do not rely on this scanner yet.** It fully found only half of the known bugs, and most of what it reports is not a real mistake. It lists what it could
 not follow, so read that part of the output before trusting a result of zero.
+
+## Compared with bandit
+
+Against [bandit](https://github.com/PyCQA/bandit), the standard general-purpose Python linter: on the corpus this scanner
+caught 13 of 13 bugs with no false alarms, bandit 2 of 13 with 2 false alarms; on 20 real published advisories it caught
+19, bandit 3. bandit is not built for this — it matches risky patterns but has no model of where a tool's input comes from,
+so it cannot see a path-traversal or SSRF bug at all. The method, the reproducible script, and the one case we honestly
+miss are in [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md).
 
 ## The corpus
 
