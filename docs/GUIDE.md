@@ -7,8 +7,8 @@ Read this with the code open. The goal is to be able to explain each part withou
 > MCP servers give AI models tools, such as reading files or running git. The model fills in the tool's
 > inputs, and a malicious web page or email can influence what it fills in. So tool inputs have to be
 > treated as untrusted. My scanner reads a server's code, follows each input, and reports when one reaches
-> a shell, a file path, a URL, or code execution without a proper check. I test it against servers with
-> proven vulnerabilities and publish what it misses.
+> a shell, a file path, a URL, code execution, or a SQL query without a proper check. I test it against
+> servers with proven vulnerabilities and publish what it misses.
 
 ## 2. How MCP fits together
 
@@ -155,6 +155,13 @@ that follows redirects goes there by itself, and nobody checks the second addres
 - **Attack:** a document such as `!!python/object/apply:os.makedirs ["/tmp/pwned"]`. Parsing it *is* the attack: the loader calls `os.makedirs` while constructing the value. Swap in `os.system` and it runs a shell command.
 - **Fix:** use `yaml.safe_load`, which builds only plain data (dicts, lists, strings, numbers) and refuses the rest. The same idea applies to `pickle`/`marshal`: never unpickle input you do not trust.
 - **The part people miss:** this looks like ordinary parsing, not a dangerous call — there is no `eval` in sight. The danger is entirely in *which loader* was chosen. The scanner flags `eval`, `exec`, `pickle`/`marshal`/`dill` loads and the unsafe `yaml` loaders, but deliberately stays quiet on `yaml.safe_load`, `ast.literal_eval` and `json.loads` — even reading the `Loader=` argument so `yaml.load(x, Loader=SafeLoader)` is not flagged.
+
+### 15: SQL injection
+
+- **Bug:** the tool builds a query by putting input into the SQL text — `execute(f"... WHERE title = '{title}'")`, or with `+`, `%` or `.format`. The input becomes part of the query's structure, not just a value.
+- **Attack:** `' OR '1'='1`. The `WHERE` clause becomes always-true, so the tool returns every row — including ones the caller should not see. `'; DROP TABLE ...` is the destructive cousin.
+- **Fix:** a bound parameter — `execute("... WHERE title = ?", (title,))`. The driver compiles the query text first, then hands the value over separately, so the database never parses it as SQL.
+- **The part people miss:** the fix is *not* "stop touching the database" — the tool still runs the query with the same input. What changes is that the input arrives as a parameter, not as query text. The scanner mirrors this exactly: `execute` is a sink **only when its query argument is tainted**, so the parameterized form (constant query, value in the second argument) is never flagged.
 
 ## 5. How the scanner works
 
@@ -307,7 +314,7 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 14 of 14 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 15 of 15 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
 [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md), where it went from 0 of 5 known bugs to 4 of 5.
 

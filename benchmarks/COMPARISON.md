@@ -10,7 +10,7 @@ Two tests: one reproducible here, one on real-world code we did not design for.
 
 ## Test 1 — the labelled corpus (reproducible)
 
-`corpus/` holds 14 matched pairs: a `vulnerable.py` with one planted bug and a `fixed.py` that
+`corpus/` holds 15 matched pairs: a `vulnerable.py` with one planted bug and a `fixed.py` that
 guards it. We know the truth for each, so we can measure both recall (caught the bug) and false
 alarms (flagged safe code). A tool "flags" a server if it raises one or more findings on it.
 
@@ -20,13 +20,13 @@ python benchmarks/compare_bandit.py
 
 |                                   | this scanner | bandit |
 |-----------------------------------|:------------:|:------:|
-| **Recall** (caught the vulnerable server) | **14 / 14** | 2 / 14 |
-| **False alarms** (flagged a fixed server) | **0 / 14**  | 2 / 14 |
+| **Recall** (caught the vulnerable server) | **15 / 15** | 3 / 15 |
+| **False alarms** (flagged a fixed server) | **0 / 15**  | 2 / 15 |
 
-bandit catches only the two plain `subprocess(..., shell=True)` cases, and flags two of the
-*fixed* servers as well (it sees the same `subprocess` call whether or not the input is now
-confined — it cannot tell). It reports nothing on any file-path or url-fetch bug, because it
-has no user-input path-traversal or SSRF rule.
+bandit catches the two plain `subprocess(..., shell=True)` cases and the one string-built SQL
+query (its `B608` rule), and flags two of the *fixed* servers as well (it sees the same
+`subprocess` call whether or not the input is now confined — it cannot tell). It reports nothing
+on any file-path or url-fetch bug, because it has no user-input path-traversal or SSRF rule.
 
 ## Test 2 — real GHSA advisories (the fair test)
 

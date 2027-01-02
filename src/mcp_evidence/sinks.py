@@ -1,6 +1,11 @@
 """The dangerous calls we know about. A call that is missing from here is a bug the scanner cannot see."""
 
-SHELL, FILE, URL, CODE_EXEC = "shell-command", "file-path", "url-fetch", "code-exec"
+SHELL, FILE, URL, CODE_EXEC, SQL = "shell-command", "file-path", "url-fetch", "code-exec", "sql-injection"
+
+# Database cursor/connection methods whose first argument is the SQL text. These are a sink ONLY when
+# that query string is itself tainted: the safe form passes input as a bound parameter
+# (execute(sql, params)), which leaves the query a constant, so it is never flagged.
+SQL_EXECUTE = {"execute", "executemany", "executescript"}
 
 # Calls that run their argument as code, or rebuild live Python objects from it (which can run code
 # via __reduce__ and the like). Each value is the argument that carries the danger, as (position, name).

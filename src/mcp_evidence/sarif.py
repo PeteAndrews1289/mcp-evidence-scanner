@@ -10,7 +10,7 @@ It carries the same findings as the report, mapped to SARIF's own ideas:
 
 from __future__ import annotations
 
-from .sinks import CODE_EXEC, FILE, SHELL, URL
+from .sinks import CODE_EXEC, FILE, SHELL, SQL, URL
 
 SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 INFORMATION_URI = "https://github.com/PeteAndrews1289/mcp-evidence-scanner"
@@ -21,6 +21,7 @@ _RULE_TEXT = {
     FILE: "Tool input reaches a file path.",
     URL: "Tool input reaches a URL that is fetched.",
     CODE_EXEC: "Tool input reaches code execution (eval/exec or unsafe deserialization).",
+    SQL: "Tool input is built into a SQL query instead of passed as a bound parameter.",
     "hidden-text": "A tool description hides text from a person reading it.",
     "injected-instruction": "A tool description gives the model instructions, not a description.",
 }

@@ -26,5 +26,7 @@
   "13_redirect/vulnerable.py": [{"rule": "url-fetch", "tool": "fetch_page"}],
   "13_redirect/fixed.py": [],
   "14_code_exec/vulnerable.py": [{"rule": "code-exec", "tool": "load_preferences"}],
-  "14_code_exec/fixed.py": []
+  "14_code_exec/fixed.py": [],
+  "15_sql_injection/vulnerable.py": [{"rule": "sql-injection", "tool": "find_note"}],
+  "15_sql_injection/fixed.py": []
 }

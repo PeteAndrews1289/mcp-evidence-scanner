@@ -3,11 +3,12 @@
 Do not deploy this. Every tool below carries a deliberate flaw so the scanner
 has something real to find. This is what the `scan` workflow points at on each
 push: the findings it produces (downloadable SARIF, and the Security tab on a
-public repo) are a live demonstration of the three things the scanner looks for.
+public repo) are a live demonstration of what the scanner looks for.
 
 Run it yourself:   mcp-evidence scan examples
 """
 
+import sqlite3
 import subprocess
 
 from mcp.server.fastmcp import FastMCP
@@ -22,6 +23,16 @@ def ping_host(target: str) -> str:
     # target="example.com; rm -rf ~" runs the rm too.
     done = subprocess.run(f"ping -c 1 {target}", shell=True, capture_output=True, text=True)
     return done.stdout
+
+
+@mcp.tool()
+def find_user(name: str) -> str:
+    """Look up a user's email by name."""
+    # FLAW (sql-injection): name is built into the query text instead of passed
+    # as a bound parameter, so "' OR '1'='1" returns every row.
+    db = sqlite3.connect("users.db")
+    rows = db.execute(f"SELECT email FROM users WHERE name = '{name}'").fetchall()
+    return "\n".join(row[0] for row in rows)
 
 
 @mcp.tool()

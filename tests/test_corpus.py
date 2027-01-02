@@ -190,6 +190,17 @@ def test_code_execution(tmp_path, version, attack_works):
     assert marker.exists() is attack_works
 
 
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_sql_injection(version, attack_works):
+    module = load("15_sql_injection", version)
+
+    assert call(module, "find_note", title="public") == (False, "hello")
+
+    # "' OR '1'='1" turns the WHERE clause always-true under string-building, returning every row.
+    _, attacked = call(module, "find_note", title="' OR '1'='1")
+    assert ("PRIVATE" in attacked) is attack_works
+
+
 def test_fixed_fetch_still_works_for_allowed_hosts(monkeypatch):
     module = load("03_url_fetch", "fixed")
     seen = {}

@@ -23,7 +23,7 @@ from .redirects import follows_redirects
 from .sinks import (
     ALWAYS_SHELL, CODE_EXEC, CODE_EXEC_FUNCTIONS, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, FOLDER_FUNCTIONS,
     HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS, MAKES_FOLDER, MEMORY_FILES, NEVER_RETURNS, OPENS_FILE, PATH_METHODS,
-    PATH_METHODS_IF_INPUT, RUNS_IN_THREAD, SAFE_YAML_LOADERS, SHELL, SHELL_IF_ASKED, URL,
+    PATH_METHODS_IF_INPUT, RUNS_IN_THREAD, SAFE_YAML_LOADERS, SHELL, SHELL_IF_ASKED, SQL, SQL_EXECUTE, URL,
 )
 from .tools import BlindSpot, ToolFinder
 
@@ -39,8 +39,12 @@ WHY = {
     FILE: "Input such as ../ or an absolute path can point outside the intended folder.",
     URL: "Input chooses the host, so it can reach internal services this machine can see.",
     CODE_EXEC: "The server runs this input as code, or rebuilds objects from it, so it can run anything.",
+    SQL: "Input is built into the SQL text, so it can change the query. Pass it as a bound parameter instead.",
 }
-CAPABILITY = {SHELL: "runs programs", FILE: "accesses files", URL: "makes web requests", CODE_EXEC: "runs code"}
+CAPABILITY = {
+    SHELL: "runs programs", FILE: "accesses files", URL: "makes web requests",
+    CODE_EXEC: "runs code", SQL: "runs database queries",
+}
 
 # The MCP SDK validates arguments against these types, so they cannot carry an attack string.
 # Context is supplied by the SDK, not by the caller.
@@ -1061,6 +1065,12 @@ class _ToolScan:
                 values = _arguments(call, [(0, FILE_WRITERS[method])])
                 if any(self._taint(value, state) for value in values):
                     return FILE, values, True
+            if method in SQL_EXECUTE:
+                # Only the query string matters. A parameterized call keeps it constant (untainted),
+                # so this fires exactly on the dangerous "build the SQL from input" pattern.
+                values = _arguments(call, [(0, "sql")])
+                if any(self._taint(value, state) for value in values):
+                    return SQL, values, True
         return None
 
     def _made_for(self, folder):
