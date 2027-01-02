@@ -1,6 +1,6 @@
 # MCP evidence scanner
 
-Finds places in Python MCP servers where tool input reaches a shell, a file path or a URL unsafely.
+Finds places in Python MCP servers where tool input reaches a shell, a file path, a URL, or code execution unsafely.
 It also reads the descriptions the server shows the model and flags instructions hidden there.
 It shows the evidence for every finding and measures its own accuracy.
 
@@ -142,8 +142,8 @@ In one real package, `flyto-core` 2.26.7, a single review settled 40 of 104 find
 
 | | Our own servers | Real servers it had never seen |
 |---|---|---|
-| Recall (how many known bugs were found) | 13 of 13 | 5 of 10, and one more partly |
-| Precision (how many findings were real) | 13 of 13 | 11 of 59 real mistakes |
+| Recall (how many known bugs were found) | 14 of 14 | 5 of 10, and one more partly |
+| Precision (how many findings were real) | 14 of 14 | 11 of 59 real mistakes |
 | Precision, high confidence only | Not measured | 5 of 32 real mistakes |
 
 The scanner was frozen before we looked at the real servers, and **it did not pass** the marks we had set beforehand. Of the 59 findings, 13 are access
@@ -157,7 +157,7 @@ not follow, so read that part of the output before trusting a result of zero.
 ## Compared with bandit
 
 Against [bandit](https://github.com/PyCQA/bandit), the standard general-purpose Python linter: on the corpus this scanner
-caught 13 of 13 bugs with no false alarms, bandit 2 of 13 with 2 false alarms; on 20 real published advisories it caught
+caught 14 of 14 bugs with no false alarms, bandit 2 of 14 with 2 false alarms; on 20 real published advisories it caught
 19, bandit 3. bandit is not built for this — it matches risky patterns but has no model of where a tool's input comes from,
 so it cannot see a path-traversal or SSRF bug at all. The method, the reproducible script, and the one case we honestly
 miss are in [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md).
@@ -184,6 +184,7 @@ MCP client: the attack must work on the first and fail on the second.
 | `11_open_list` | Input must be on a list, but the caller can add to the list | Yes |
 | `12_stored_function` | An object is handed a function that does not check the path | Yes |
 | `13_redirect` | The address is checked, but a redirect leads somewhere else | Yes |
+| `14_code_exec` | Input is deserialized with an unsafe YAML loader, which runs code | Yes |
 
 ## Known limits
 

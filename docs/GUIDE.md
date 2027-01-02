@@ -7,8 +7,8 @@ Read this with the code open. The goal is to be able to explain each part withou
 > MCP servers give AI models tools, such as reading files or running git. The model fills in the tool's
 > inputs, and a malicious web page or email can influence what it fills in. So tool inputs have to be
 > treated as untrusted. My scanner reads a server's code, follows each input, and reports when one reaches
-> a shell, a file path or a URL without a proper check. I test it against servers with proven
-> vulnerabilities and publish what it misses.
+> a shell, a file path, a URL, or code execution without a proper check. I test it against servers with
+> proven vulnerabilities and publish what it misses.
 
 ## 2. How MCP fits together
 
@@ -148,6 +148,13 @@ that follows redirects goes there by itself, and nobody checks the second addres
 - **The fix:** do not follow redirects, or follow them yourself and check every address on the way.
 - **Why it is easy to miss:** the check is correct. The code that breaks it is a *default setting* in a library. `requests` and `aiohttp` follow redirects
   unless you say no. `httpx` does not unless you say yes. `redirects.py` knows the difference.
+
+### 14: Code execution through unsafe deserialization
+
+- **Bug:** the tool parses input with `yaml.unsafe_load` (or `yaml.load` with the full loader). That loader does not just read data — it can build any Python object the document names, which runs code.
+- **Attack:** a document such as `!!python/object/apply:os.makedirs ["/tmp/pwned"]`. Parsing it *is* the attack: the loader calls `os.makedirs` while constructing the value. Swap in `os.system` and it runs a shell command.
+- **Fix:** use `yaml.safe_load`, which builds only plain data (dicts, lists, strings, numbers) and refuses the rest. The same idea applies to `pickle`/`marshal`: never unpickle input you do not trust.
+- **The part people miss:** this looks like ordinary parsing, not a dangerous call — there is no `eval` in sight. The danger is entirely in *which loader* was chosen. The scanner flags `eval`, `exec`, `pickle`/`marshal`/`dill` loads and the unsafe `yaml` loaders, but deliberately stays quiet on `yaml.safe_load`, `ast.literal_eval` and `json.loads` — even reading the `Loader=` argument so `yaml.load(x, Loader=SafeLoader)` is not flagged.
 
 ## 5. How the scanner works
 
@@ -300,7 +307,7 @@ something real? Recall.
 Some findings do not fit "real" or "false alarm". A file manager tool really can open any file, but that is its job.
 The danger is real, so hiding it would be wrong. Calling it a bug would be wrong too. Count these separately and say so.
 
-Be upfront that 13 of 13 on both comes from servers written alongside the scanner. That shows it does what
+Be upfront that 14 of 14 on both comes from servers written alongside the scanner. That shows it does what
 was intended. It does not show how well it does on other people's code. For that, see
 [REAL_WORLD_TEST.md](REAL_WORLD_TEST.md), where it went from 0 of 5 known bugs to 4 of 5.
 

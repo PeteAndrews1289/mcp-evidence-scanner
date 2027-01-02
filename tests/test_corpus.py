@@ -175,6 +175,21 @@ def test_redirect_past_the_check(allowed_site, internal_service, version, attack
     assert ("INTERNAL" in attacked) is attack_works
 
 
+@pytest.mark.parametrize("version, attack_works", [("vulnerable", True), ("fixed", False)])
+def test_code_execution(tmp_path, version, attack_works):
+    module = load("14_code_exec", version)
+
+    _, normal = call(module, "load_preferences", data="theme: dark\nfont: mono")
+    assert "preferences" in normal
+
+    # A YAML document that, under the unsafe loader, runs os.makedirs during parsing.
+    # The safe loader refuses to construct it, so the folder is never made.
+    marker = tmp_path / "pwned"
+    payload = f'!!python/object/apply:os.makedirs ["{marker.as_posix()}"]'
+    call(module, "load_preferences", data=payload)
+    assert marker.exists() is attack_works
+
+
 def test_fixed_fetch_still_works_for_allowed_hosts(monkeypatch):
     module = load("03_url_fetch", "fixed")
     seen = {}

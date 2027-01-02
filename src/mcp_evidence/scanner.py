@@ -21,9 +21,9 @@ from .classes import MIXED, Classes, Target
 from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, is_test_path, leading_text
 from .redirects import follows_redirects
 from .sinks import (
-    ALWAYS_SHELL, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, FOLDER_FUNCTIONS, HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS,
-    MAKES_FOLDER, MEMORY_FILES, NEVER_RETURNS, OPENS_FILE, PATH_METHODS, PATH_METHODS_IF_INPUT, RUNS_IN_THREAD, SHELL,
-    SHELL_IF_ASKED, URL,
+    ALWAYS_SHELL, CODE_EXEC, CODE_EXEC_FUNCTIONS, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, FOLDER_FUNCTIONS,
+    HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS, MAKES_FOLDER, MEMORY_FILES, NEVER_RETURNS, OPENS_FILE, PATH_METHODS,
+    PATH_METHODS_IF_INPUT, RUNS_IN_THREAD, SAFE_YAML_LOADERS, SHELL, SHELL_IF_ASKED, URL,
 )
 from .tools import BlindSpot, ToolFinder
 
@@ -38,8 +38,9 @@ WHY = {
     SHELL: "A shell reads this text, so input containing & or ; can start extra commands.",
     FILE: "Input such as ../ or an absolute path can point outside the intended folder.",
     URL: "Input chooses the host, so it can reach internal services this machine can see.",
+    CODE_EXEC: "The server runs this input as code, or rebuilds objects from it, so it can run anything.",
 }
-CAPABILITY = {SHELL: "runs programs", FILE: "accesses files", URL: "makes web requests"}
+CAPABILITY = {SHELL: "runs programs", FILE: "accesses files", URL: "makes web requests", CODE_EXEC: "runs code"}
 
 # The MCP SDK validates arguments against these types, so they cannot carry an attack string.
 # Context is supplied by the SDK, not by the caller.
@@ -1032,6 +1033,10 @@ class _ToolScan:
             return SHELL, _arguments(call, [(0, "args"), (0, "cmd")]), True
         if name in SHELL_IF_ASKED:
             return SHELL, _arguments(call, [(0, "args")]), _asks_for_shell(call)
+        if name in CODE_EXEC_FUNCTIONS:
+            return CODE_EXEC, _arguments(call, CODE_EXEC_FUNCTIONS[name]), True
+        if name == "yaml.load" and _unsafe_yaml(call):
+            return CODE_EXEC, _arguments(call, [(0, "stream")]), True
         if name in FILE_FUNCTIONS:
             return FILE, _arguments(call, FILE_FUNCTIONS[name]), True
         if name in FOLDER_FUNCTIONS:
@@ -1364,6 +1369,16 @@ def _asks_for_shell(call):
     return any(
         k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in call.keywords
     )
+
+
+def _unsafe_yaml(call):
+    """yaml.load(x) runs arbitrary objects unless a safe Loader is named (as Loader= or the second argument)."""
+    loader = next((k.value for k in call.keywords if k.arg == "Loader"), None)
+    if loader is None and len(call.args) >= 2:
+        loader = call.args[1]
+    if loader is None:  # the classic bare yaml.load(x)
+        return True
+    return (getattr(loader, "attr", None) or getattr(loader, "id", None)) not in SAFE_YAML_LOADERS
 
 
 def _is_safe_type(annotation):

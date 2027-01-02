@@ -25,6 +25,14 @@ def ping_host(target: str) -> str:
 
 
 @mcp.tool()
+def calculate(expression: str) -> str:
+    """Evaluate a short arithmetic expression."""
+    # FLAW (code-exec): eval runs the input as Python, so
+    # expression="__import__('os').system('...')" executes a command.
+    return str(eval(expression))
+
+
+@mcp.tool()
 def read_note(name: str) -> str:
     """Read a saved note by name."""
     # FLAW (file-path): `name` is used as a path with no confinement, so

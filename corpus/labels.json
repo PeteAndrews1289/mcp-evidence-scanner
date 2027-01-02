@@ -24,5 +24,7 @@
   "12_stored_function/vulnerable.py": [{"rule": "file-path", "tool": "read_note"}],
   "12_stored_function/fixed.py": [],
   "13_redirect/vulnerable.py": [{"rule": "url-fetch", "tool": "fetch_page"}],
-  "13_redirect/fixed.py": []
+  "13_redirect/fixed.py": [],
+  "14_code_exec/vulnerable.py": [{"rule": "code-exec", "tool": "load_preferences"}],
+  "14_code_exec/fixed.py": []
 }

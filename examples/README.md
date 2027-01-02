@@ -16,6 +16,7 @@ You should see three high-confidence taint findings and a poisoned tool descript
 | Tool | Flaw | What the scanner reports |
 |------|------|--------------------------|
 | `ping_host` | input reaches a shell | shell-command (high) |
+| `calculate` | input runs through `eval` | code-exec (high) |
 | `read_note` | input used as a path, no confinement | file-path (high) |
 | `summarize` | ordinary code, but a hidden instruction in its description | file-path (high) + injected-instruction |
 

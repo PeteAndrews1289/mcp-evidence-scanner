@@ -1,6 +1,21 @@
 """The dangerous calls we know about. A call that is missing from here is a bug the scanner cannot see."""
 
-SHELL, FILE, URL = "shell-command", "file-path", "url-fetch"
+SHELL, FILE, URL, CODE_EXEC = "shell-command", "file-path", "url-fetch", "code-exec"
+
+# Calls that run their argument as code, or rebuild live Python objects from it (which can run code
+# via __reduce__ and the like). Each value is the argument that carries the danger, as (position, name).
+# The SAFE siblings are deliberately absent: ast.literal_eval, yaml.safe_load, json.loads.
+CODE_EXEC_FUNCTIONS = {
+    "eval": [(0, "source")], "exec": [(0, "source")],
+    "pickle.load": [(0, "file")], "pickle.loads": [(0, "data")],
+    "cPickle.load": [(0, "file")], "cPickle.loads": [(0, "data")],
+    "_pickle.load": [(0, "file")], "_pickle.loads": [(0, "data")],
+    "dill.load": [(0, "file")], "dill.loads": [(0, "str")],
+    "marshal.load": [(0, "file")], "marshal.loads": [(0, "bytes")],
+    "yaml.unsafe_load": [(0, "stream")], "yaml.full_load": [(0, "stream")],
+}
+# yaml.load is unsafe only with an unsafe Loader (its default, historically). These loaders make it safe.
+SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader"}
 
 ALWAYS_SHELL = {"os.system", "os.popen", "subprocess.getoutput", "asyncio.create_subprocess_shell"}
 SHELL_IF_ASKED = {f"subprocess.{name}" for name in ("run", "call", "check_call", "check_output", "Popen")}
