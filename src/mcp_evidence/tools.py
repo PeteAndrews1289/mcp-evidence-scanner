@@ -110,8 +110,10 @@ class ToolFinder:
                     continue  # some other kind of dictionary
             elif isinstance(node, ast.Call):  # ToolInfo(name="read_note", handler=read_note)
                 given = {k.arg: k.value for k in node.keywords}
-                if "handler" in given:
-                    entries.append((given.get("name"), self._functions(module, given["handler"], scopes)))
+                # A tool-table entry names the tool. Without a name this is something else that happens to
+                # take a handler=, e.g. argparse's set_defaults(handler=...) for CLI command dispatch.
+                if "handler" in given and _text(given.get("name")):
+                    entries.append((given["name"], self._functions(module, given["handler"], scopes)))
             for key, found in entries:
                 for target in found or []:
                     around = scopes if target.module is module else ()

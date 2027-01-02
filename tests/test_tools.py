@@ -122,6 +122,13 @@ def test_a_table_is_ignored_when_no_handler_looks_anything_up():
     assert scan(READ + "ROUTES = {'get': read}\n@server.tool()\ndef t(x): pass").tools == 1
 
 
+def test_a_nameless_handler_keyword_is_not_a_tool():
+    # argparse's set_defaults(handler=fn) dispatches a CLI command; it does not name an MCP tool.
+    source = READ + "sub.add_parser('get').set_defaults(handler=read)\n"
+    result = scan(source)
+    assert result.tools == 0 and found(result) == []
+
+
 def test_an_unpacked_dictionary_reaches_every_parameter():
     source = LOOKUP + "return go('ls', **arguments)\ndef go(first, x, y=1):\n    open(first)\n    open(y)\n"
     assert len(found(scan(source))) == 1  # y, but not first
