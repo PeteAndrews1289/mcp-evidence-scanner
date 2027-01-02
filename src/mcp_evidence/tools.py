@@ -6,6 +6,7 @@
     @server.call_tool()                     one handler that runs every tool
     Server("name", on_call_tool=handler)    the same thing in version 2 of the SDK
     @register_tool("read_note")             a decorator the project wrote itself
+    @_tool("read_note")                     any decorator the project wrote that stamps a tool name onto it
     if method == "tools/call":              a project that answers MCP messages itself
     McpServer(call_tool=handler)            the same, with the handler passed to the project's own server class
     @server.resource("note://{name}")       a resource; its URI template fills the function's parameters
@@ -73,6 +74,9 @@ class ToolFinder:
                 elif any(_plain_name(d) == "register_tool" for d in node.decorator_list):
                     label = next(_label(d) for d in node.decorator_list if _plain_name(d) == "register_tool")
                     tools.append(self._tool(module, node, _class_around(module, scopes), scopes, label))
+                elif custom := _custom_tool(module, node):
+                    # A decorator the project wrote itself. We do not know it validates types, so checked=False.
+                    tools.append(self._tool(module, node, _class_around(module, scopes), scopes, custom[1], checked=False))
                 elif _answers_messages(node):
                     owner = _class_around(module, scopes)
                     tools.append(self._tool(module, node, owner, scopes, all_tools=True, last_resort=True))
@@ -253,6 +257,33 @@ def _plain_name(decorator):
 
 def _registers(decorator):
     return isinstance(decorator, ast.Call) and _plain_name(decorator).startswith("register")
+
+
+def _custom_tool(module, node):
+    """A tool registered with a decorator the project wrote itself, e.g. @_tool("save_fact", ...).
+
+    We trust only a decorator whose definition we can see in this file, and only when that definition
+    stamps a tool identity onto the function it wraps -- an attribute whose name mentions "tool", as a
+    tool decorator does to carry the tool's name and schema. That keeps an ordinary @timed or @cached
+    from being mistaken for a tool. Returns (the decorator, the tool's name or None), or None.
+    """
+    for decorator in node.decorator_list:
+        name = _plain_name(decorator)
+        if not name or name == "register_tool":
+            continue
+        definition = next((d for d in module.tree.body if isinstance(d, FUNCTION) and d.name == name), None)
+        if definition and _stamps_a_tool(definition):
+            return decorator, _label(decorator)
+    return None
+
+
+def _stamps_a_tool(function):
+    """True if this decorator marks what it wraps as a tool: it sets an attribute whose name mentions "tool"."""
+    for node in ast.walk(function):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        if any(isinstance(target, ast.Attribute) and "tool" in target.attr.lower() for target in targets):
+            return True
+    return False
 
 
 def _label(decorator):

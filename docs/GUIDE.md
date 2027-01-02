@@ -173,6 +173,9 @@ that follows redirects goes there by itself, and nobody checks the second addres
 1. **Parse.** Python's `ast` module turns source code into a tree without running it.
 2. **Find the tools.** Look for functions decorated with `@something.tool()`, and for the other ways to register one.
    For a handler that runs every tool, `if name == "read_note"` or a lookup table shows which tool is which.
+   Some projects write their *own* decorator, like `@_tool("save_fact", ...)`. We follow one only when we can
+   see its definition and that definition stamps a tool identity onto the function it wraps (an attribute whose
+   name mentions "tool"), so an ordinary `@timed` is not mistaken for a tool (`_custom_tool()` in `tools.py`).
    **A tool that is never found is never checked,** however good the rest is. That caused three of the four bugs missed in the second
    fresh test, where projects had written their own way of registering tools.
    It happened again with a newer version of a server we had already scanned: the code was rearranged, and 291 tools became 1.

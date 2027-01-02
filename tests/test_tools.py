@@ -129,6 +129,35 @@ def test_a_nameless_handler_keyword_is_not_a_tool():
     assert result.tools == 0 and found(result) == []
 
 
+# A decorator the project wrote itself: @_tool stamps a tool identity onto the function it wraps,
+# the way memorydb's real decorator does. The handler takes an untyped `args` dict as its input.
+CUSTOM = (
+    "import subprocess\n"
+    "def mcp_tool(name):\n"
+    "    def decorator(fn):\n"
+    "        fn._tool_name = name\n"
+    "        return fn\n"
+    "    return decorator\n"
+    "class Server:\n"
+    "    @mcp_tool('run_cmd')\n"
+    "    def _run(self, args):\n"
+    "        subprocess.run(args['cmd'], shell=True)\n"
+)
+
+
+def test_finds_a_tool_behind_a_custom_decorator():
+    result = scan(CUSTOM)
+    assert found(result) == [("run_cmd", "shell-command")]
+    assert (result.tools, result.unknown_tools) == (1, [])
+
+
+def test_a_plain_decorator_does_not_make_a_tool():
+    # @timed stamps an unrelated attribute, so its function is not a tool and its sink is not reached.
+    source = CUSTOM.replace("def mcp_tool(name):\n    def decorator(fn):\n        fn._tool_name = name\n        return fn\n    return decorator", "def timed(fn):\n    fn._elapsed = 0\n    return fn").replace("@mcp_tool('run_cmd')", "@timed")
+    result = scan(source)
+    assert result.tools == 0 and found(result) == []
+
+
 def test_an_unpacked_dictionary_reaches_every_parameter():
     source = LOOKUP + "return go('ls', **arguments)\ndef go(first, x, y=1):\n    open(first)\n    open(y)\n"
     assert len(found(scan(source))) == 1  # y, but not first
