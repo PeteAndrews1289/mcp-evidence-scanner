@@ -21,6 +21,8 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from .project import is_test_path
+
 # Characters with no legitimate place in a description: zero-width, bidirectional overrides, joiners,
 # the byte-order mark, the soft hyphen. They can hide text from a human reading the description.
 INVISIBLE = {
@@ -140,12 +142,6 @@ def _declared_descriptions(tree):
                         yield text, value.lineno
 
 
-def _is_test(path: str) -> bool:
-    lowered = path.replace("\\", "/").lower()
-    name = lowered.rsplit("/", 1)[-1]
-    return "/tests/" in lowered or "/test/" in lowered or name.startswith("test_") or name == "conftest.py"
-
-
 def find(project, tool_nodes) -> list[Concern]:
     """Check the description of every tool found, plus low-level tool declarations. Test files are skipped."""
     concerns: list[Concern] = []
@@ -158,7 +154,7 @@ def find(project, tool_nodes) -> list[Concern]:
             concerns.extend(check_text(text, tool, file, line))
 
     for path, name, node in tool_nodes:
-        if _is_test(path):
+        if is_test_path(path):
             continue
         doc = ast.get_docstring(node)
         if doc:
@@ -167,7 +163,7 @@ def find(project, tool_nodes) -> list[Concern]:
             look(text, name, path, line)
 
     for module in project.modules.values():
-        if _is_test(module.path):
+        if is_test_path(module.path):
             continue
         for text, line in _declared_descriptions(module.tree):
             look(text, "a declared tool", module.path, line)

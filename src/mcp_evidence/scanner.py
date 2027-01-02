@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from .checks import SAME_PATH, equal_sides, folder_question, same_path, without_not
 from .classes import MIXED, Classes, Target
-from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, leading_text
+from .project import ADDS_TO, Project, base_name, full_name, is_fixed_list, is_test_path, leading_text
 from .redirects import follows_redirects
 from .sinks import (
     ALWAYS_SHELL, CREATES, FILE, FILE_FUNCTIONS, FILE_WRITERS, FOLDER_FUNCTIONS, HTTP_ANY_VERB, HTTP_LIBRARIES, HTTP_VERBS,
@@ -124,6 +124,9 @@ def scan_project(project: Project, reviewed=None) -> ScanResult:
     """`reviewed` maps functions to what a person said about them. See reviews.py."""
     result, classes = ScanResult(), Classes(project)
     finder, seen, unknown_calls, assumed_harmless = ToolFinder(classes), set(), set(), set()
+    # Test files are loaded (so calls into them resolve) but never themselves the attack surface: a tool
+    # rooted in a test fixture is noise, not a finding. Discover tools only in the real modules.
+    scan_modules = [module for module in project.modules.values() if not is_test_path(module.path)]
 
     def scan(tool):
         key = (tool.module.name, tool.function.lineno)
@@ -140,7 +143,7 @@ def scan_project(project: Project, reviewed=None) -> ScanResult:
         return walk
 
     handlers, found = [], []
-    for module in project.modules.values():
+    for module in scan_modules:
         tools, unknown = finder.find(module)
         found += tools
         result.unknown_tools += unknown
@@ -157,18 +160,18 @@ def scan_project(project: Project, reviewed=None) -> ScanResult:
     looks_up = any(walk.looks_up_functions for walk in handlers)
     if looks_up:
         if own_way:
-            for module in project.modules.values():
+            for module in scan_modules:
                 tools, unknown = finder.marked(module)
                 options += tools
                 result.unknown_tools += unknown
         if not options:
-            options = [tool for module in project.modules.values() for tool in finder.tables(module)]
+            options = [tool for module in scan_modules for tool in finder.tables(module)]
     if result.unknown_tools:  # a registration may take its functions from a list
-        options += [tool for module in project.modules.values() for tool in finder.pairs(module)]
+        options += [tool for module in scan_modules for tool in finder.pairs(module)]
     listed += sum(scan(tool) is not None for tool in options)
     # Functions marked @register_module("file.copy") are probably tools too. If we never got to them, say so.
     if own_way and not looks_up:
-        for module in project.modules.values():
+        for module in scan_modules:
             tools, unknown = finder.marked(module)
             result.unknown_tools += unknown
             for tool in tools:

@@ -10,6 +10,13 @@ ADDS_TO = {"append", "appendleft", "add", "extend", "insert", "setdefault", "upd
 SKIP_FOLDERS = {".venv", "venv", "node_modules", ".git", "__pycache__", "site-packages"}
 
 
+def is_test_path(path: str) -> bool:
+    """A project's test files are not the running server's attack surface; a tool or description rooted in one is noise."""
+    lowered = path.replace("\\", "/").lower()
+    name = lowered.rsplit("/", 1)[-1]
+    return "/tests/" in lowered or "/test/" in lowered or name.startswith("test_") or name == "conftest.py"
+
+
 @dataclass(eq=False)
 class Module:
     """One Python file, parsed but never run."""
